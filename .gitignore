@@ -16,6 +16,10 @@ kernel/
 # ---- 模型权重（体积巨大，永不进仓库；放在 models/ 由启动器扫描）----
 models/
 
+# ---- 本地随附工具（uv.exe 由发布 EXE 内置打包，不进仓库）----
+bin/uv.exe
+bin/uv
+
 # ---- Node / 编辑器 / 系统 ----
 node_modules/
 .vscode/

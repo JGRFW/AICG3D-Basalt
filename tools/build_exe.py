@@ -57,6 +57,8 @@ def build(clean: bool = True) -> Path:
     BUILD.mkdir(parents=True, exist_ok=True)
 
     sep = os.pathsep
+    uv_local = ROOT / "bin" / "uv.exe"
+    bundled_uv = ["--add-data", f"{uv_local}{sep}bin"] if uv_local.is_file() else []
     args = [
         sys.executable, "-m", "PyInstaller",
         "--noconfirm",
@@ -71,6 +73,8 @@ def build(clean: bool = True) -> Path:
         # 内置只读资源：界面与版本信息（外置 ui/、version.json 可覆盖）
         "--add-data", f"{ROOT / 'ui'}{sep}ui",
         "--add-data", f"{ROOT / 'version.json'}{sep}.",
+        # 内置 uv.exe（软件目录 bin/uv.exe）：脱离项目目录运行也能自动 uv sync
+        *bundled_uv,
         # 动态导入的依赖
         "--hidden-import", "yaml",
         "--hidden-import", "webview.platforms.edgechromium",

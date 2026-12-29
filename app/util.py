@@ -290,11 +290,27 @@ def human_size(num) -> str:
 
 
 def find_uv(configured: str = "") -> str | None:
-    """定位 uv 可执行文件。configured 优先，其次 PATH 与常见安装位置。"""
+    """定位 uv 可执行文件。configured 优先，其次软件自带 bin/uv.exe（含 EXE 内置），再到 PATH 与常见安装位置。"""
     if configured:
         p = Path(configured).expanduser()
+        if not p.is_absolute():
+            local = ROOT / p
+            if local.is_file():
+                return str(local)
         if p.is_file():
             return str(p)
+    local_candidates = [
+        ROOT / "bin" / "uv.exe",
+        ROOT / "bin" / "uv",
+        BUNDLE_DIR / "bin" / "uv.exe",
+        BUNDLE_DIR / "bin" / "uv",
+    ]
+    for c in local_candidates:
+        try:
+            if c.is_file():
+                return str(c)
+        except Exception:
+            continue
     which = shutil.which("uv")
     if which:
         return which

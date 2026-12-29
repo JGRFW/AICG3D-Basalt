@@ -643,25 +643,23 @@
       </div>
       <div class="hero-main">
         <div class="hero-copy">
-          <h2 class="hero-title">${view.title}</h2>
-          <p class="hero-sub">${view.sub}</p>
-          ${running ? `
-          <div class="hero-speeds" aria-label="推理速度">
-            <div class="hero-speed" id="hero-speed-decode">
-              <span class="hs-ico">${icon('activity')}</span>
-              <span class="hs-body">
-                <span class="hs-label">解码速度</span>
-                <span class="hs-val"><b data-val>—</b><em>tok/s</em></span>
-              </span>
+          <div class="hero-head">
+            <div class="hero-headline">
+              <h2 class="hero-title">${view.title}</h2>
+              <p class="hero-sub">${view.sub}</p>
             </div>
-            <div class="hero-speed" id="hero-speed-prefill">
-              <span class="hs-ico">${icon('bolt')}</span>
-              <span class="hs-body">
-                <span class="hs-label">预填充速度</span>
+            ${running ? `
+            <div class="hero-speeds" aria-label="推理速度">
+              <div class="hero-speed" id="hero-speed-decode">
+                <span class="hs-label">${icon('activity')}解码速度</span>
                 <span class="hs-val"><b data-val>—</b><em>tok/s</em></span>
-              </span>
-            </div>
-          </div>` : ''}
+              </div>
+              <div class="hero-speed" id="hero-speed-prefill">
+                <span class="hs-label">${icon('bolt')}预填充速度</span>
+                <span class="hs-val"><b data-val>—</b><em>tok/s</em></span>
+              </div>
+            </div>` : ''}
+          </div>
           <div class="hero-meta">${meta.join('')}</div>
         </div>
         ${coreSvg(engState)}
@@ -2615,9 +2613,13 @@
     f.uv_path.placeholder = st.settings.uv_resolved ? st.settings.uv_resolved : '留空自动探测（未找到 uv）';
     const hint = $('#uv-hint');
     if (hint) {
-      hint.innerHTML = st.settings.uv_resolved
-        ? `当前探测到：<code>${esc(st.settings.uv_resolved)}</code>`
-        : '未找到 uv。安装 uv 后可用于初始化与同步 Python 依赖（uv sync）。';
+      const uvNow = st.settings.uv_resolved || '';
+      const b = uvNow.replace(/\\/g, '/').toLowerCase();
+      const tag = b.endsWith('/bin/uv.exe') && (b.includes('aicg3d-basalt/bin/uv.exe') || /_mei\d+\/bin\/uv\.exe$/.test(b))
+        ? '（软件自带）' : (uvNow ? '（系统已安装）' : '');
+      hint.innerHTML = uvNow
+        ? `当前探测到：<code>${esc(uvNow)}</code>${tag}`
+        : '未找到 uv。可将 uv.exe 放到软件目录 <code>bin\\uv.exe</code>，或安装 uv 后在下方填写路径。';
     }
     const about = $('#about-version');
     if (about) about.textContent = 'v' + st.ui.version;
