@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 后端语法与导入检查
+        run: |
+          python -m compileall -q app launcher.py tools
+          python -c "import app, app.app, app.server, app.kernel, app.engine, app.uiupdate; print('imports ok', app.__version__)"
+
+      - name: 前端 JS 语法检查
+        run: node --check ui/js/app.js
+
+      - name: 打包脚本自检（不提交产物）
+        run: python tools/pack_ui_release.py --out /tmp/dist && ls -l /tmp/dist

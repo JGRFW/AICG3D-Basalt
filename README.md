@@ -1,0 +1,392 @@
+# AICG3D-Basalt
+
+**Basalt 本地大模型推理引擎的图形启动控制台** —— 清爽、前卫、有科技感。一键启停引擎、实时查看加载进度与显卡/显存/内存/功耗占用、按模型能力选择上下文长度，并在同一个**更新中心**里分别更新内核与界面。
+
+- 内核更新：跟随上游 [jesdga95/basalt](https://github.com/jesdga95/basalt) 的作者发布，下载官方 zip 直接替换当前内核；
+- 界面更新：跟随本项目的开源仓库 [JGRFW/AICG3D-Basalt](https://github.com/JGRFW/AICG3D-Basalt)，检查并更新启动器自身。
+
+> 仅使用 Python 3.10+ 标准库（可选 `pywebview` 获得无边框原生窗口），界面为原生 HTML/CSS/JS，无需 Node 构建，无需安装任何 Python 第三方依赖。
+
+> ⚠️ 使用前请阅读 [声明与免责（DISCLAIMER.md）](DISCLAIMER.md)：本项目是 Basalt 的第三方启动控制台，与上游作者无隶属关系；模型权重与生成内容由使用者自行负责。
+
+---
+
+## 功能一览
+
+| 模块 | 说明 |
+| --- | --- |
+| **引擎控制** | 启动 / 停止 / 重启 Basalt 服务，自动识别 `starting → loading → running`，**加载进度条实时显示 0% → 100%**（来自内核 `/health` 的 `percent`，未上报时显示不确定动画），实时健康检查，捕获 stdout/stderr 到日志面板 |
+| **模型与上下文** | 自动扫描 `models/` 目录中的 `.basalt` 模型（含子目录，自动忽略分卷包 `-02` 之后的卷）；下拉选择模型即可启动；**上下文长度按模型原生上限生成选项**（模型上限 512 只有 512，上限 1M 才有 1M 档位，超限会被拒绝） |
+| **工作监视** | GPU 利用率环形仪表、实时功耗（`功耗 / 上限`）、核心温度、显存 VRAM 分段条（引擎 / 其它）、内存 RAM 分段条、GPU 负载与功耗历史曲线、本机其它占用（显存 / 内存 / CPU），并可显示引擎进程树的内存与显存归属 |
+| **更新中心（同一框两行）** | **Basalt 内核**更新与**启动器界面**更新位于同一张卡片内，各自独立检查、独立更新：内核更新下载官方 zip 并直接替换当前内核（保留模型、配置、虚拟环境，自动 `uv sync`，支持回滚）；界面更新用 zip 替换 `ui/`、`app/`、`launcher.py` 等程序文件（保留 `data/`、`kernel/`、`models/`） |
+| **系统诊断** | 调用 `basalt.exe doctor --json`，逐项展示 GPU、驱动与 CUDA、cuBLAS、内存、Python 环境、配置文件状态；异常项给出修复入口 |
+| **配置向导** | 首次使用可依据所选模型自动生成 `kernel/basalt_config.json`，并把所选上下文长度写入该模型条目的 `max-context` |
+| **零残留** | 只监听 `127.0.0.1` 随机端口，单实例接管，退出即清理；所有用户数据集中在 `data/` |
+
+---
+
+## 系统要求
+
+- **Windows 10 / 11 x64**（Basalt 官方仅提供 `windows-x64` 发行包）
+- **Python 3.10+**（启动器自身；若系统已安装 `uv`，内核的 `.venv` 由 `uv` 管理）
+- **WebView2 Runtime**（Win11 自带；Win10 通常随 Edge 已安装）或 Chrome / Edge 任一——用于显示界面
+- 已安装 [`uv`](https://docs.astral.sh/uv/)（推荐，用于内核依赖环境）。未安装时启动器仍可运行，但内核更新后需手动同步依赖或填写 `uv.exe` 路径
+- NVIDIA 显卡与驱动（Basalt 推理所需，可先点「诊断」自检；工作监视面板依赖 `nvidia-smi`，缺失时自动降级为仅显示内存/CPU）
+
+---
+
+## 快速开始
+
+### 方式 A：使用完整发行目录（已内置内核）
+
+1. 解压完整目录（含 `launcher.py`、`ui/`、`app/`、`kernel/`）到任意位置，例如 `D:\AICG3D-Basalt\`
+2. 把 `.basalt` 模型文件放入 `models/` 目录（**不是** `kernel/models/`；模型体积大，不随仓库分发）
+3. 双击 **`AICG3D-Basalt.bat`**，或在该目录执行：
+
+   ```bat
+   python launcher.py
+   ```
+
+4. 窗口打开后：
+   - 左上角「**启动配置**」会自动列出扫描到的模型，在下拉框中选择模型；
+   - 「**上下文长度**」下拉框只显示该模型支持的档位，最高档标注「上限」；
+   - 需要时点击「**诊断**」确认显卡 / 驱动 / 内存 / Python 环境就绪；
+   - 点击「**启动引擎**」：进度条从 0% 走到 100%，右侧「工作监视」实时显示 GPU 利用率、功耗、温度、显存与内存占用；
+   - 就绪后点击「**打开控制台**」进入 Basalt 自带 Web 控制台。
+
+### 方式 B：从开源仓库克隆（不含内核与模型）
+
+```bat
+git clone https://github.com/JGRFW/AICG3D-Basalt.git
+cd AICG3D-Basalt
+python launcher.py
+```
+
+仓库不包含 `kernel/`、`models/` 与 `data/`（见 `.gitignore`）。首次打开后在「更新中心 → Basalt 内核」点击「**安装内核**」，启动器会从 `jesdga95/basalt` 的最新 Release 下载 `basalt-vX.Y.Z-windows-x64.zip`，解压到 `kernel/` 并执行 `uv sync`；随后把模型文件放入 `models/` 并点击刷新按钮即可。
+
+### 命令行参数
+
+| 参数 | 作用 |
+| --- | --- |
+| （无） | 自动选择窗口模式：pywebview 无边框原生窗口 → Edge/Chrome 应用窗口 → 默认浏览器 |
+| `--browser` | 强制使用默认浏览器显示界面（适合服务器 / 远程桌面 / 排查问题） |
+| `--port 8765` | 指定本地界面服务端口（默认随机空闲端口） |
+| `--restart` | 内部参数：界面更新或点击「重启启动器」后由程序自行调用 |
+
+---
+
+## 界面导览
+
+界面采用「上二下一」栅格：第一行左侧为引擎卡片、右侧为工作监视卡片（等高），第二行为占满整宽的更新中心，其下为三列系统检查，最后为运行日志。
+
+- **顶部**：品牌标识、当前界面版本 `启动器 v1.0.0`、内核版本 `内核 v0.12.0`、设置（齿轮）
+- **01 ENGINE · 引擎状态**
+  - 六边形能量核心随引擎状态变化（已停止 / 启动中 / 加载中 / 运行中 / 异常）
+  - **加载进度条**：待机 0% → 启动中（不确定动画）→ 加载中显示实时百分比与已用时 → 运行中 100%（完成态）；加载过程中模型与上下文选择被锁定，停止按钮旁显示进度提示
+  - **启动配置框**：模型下拉（显示模型名与体积）+ 上下文长度下拉（选项按模型上限生成，最高档标注「上限」），右上角为模型数量、重新扫描与打开模型目录
+  - 提示行随状态变化：未启动时「启动引擎时将加载 … · 上下文 …」；运行中「当前运行：… · 上下文 …」；若所选配置与正在运行的配置不同，提示点击「重启」切换
+  - 操作按钮：启动引擎 / 停止引擎 / 重启 / 打开控制台 / 诊断
+- **02 MONITOR · 工作监视**（每 2 秒刷新）
+  - GPU 利用率环形仪表（≥90% 变热色）
+  - 2×2 信息块：功耗（含上限）、核心温度、CPU·本机（整机处理器负载）、引擎内存（引擎所有子进程工作集之和 + 进程名）
+  - 显存 VRAM 分段条：已用 / 总量 / 百分比，并分「引擎 / 其它」两段；内存 RAM 同理（引擎 / 其它）
+  - GPU 负载曲线与功耗曲线（最近 48 个采样点）
+  - 底部「本机其它占用」：显存、内存、CPU 芯片，其它显存进程可在悬停提示中查看
+- **03 UPDATES · 更新中心**（同一张卡片、上下两行）
+  - **Basalt 内核**（`jesdga95/basalt`）：当前版本 → 最新版本、更新说明、立即更新 / 安装内核、检查更新、发布说明、回滚
+  - **启动器界面**（`JGRFW/AICG3D-Basalt`）：当前版本 → 最新版本、更新说明、立即更新界面、检查更新、发布说明 / 查看提交
+  - 卡片右上角为「上次检查」时间与「全部检查」
+- **04 SYSTEM · 运行环境**：显卡、驱动 / CUDA、cuBLAS、内存、Python 环境、配置文件六项，三列排布
+- **05 LOGS · 运行日志**：引擎与启动器实时日志流，支持自动滚动 / 复制 / 清空
+- **设置抽屉**：界面仓库、内核仓库、GitHub 加速前缀、GitHub Token、自动检查更新、内核目录、模型目录、配置文件路径、`uv.exe` 路径；底部为常用外链快捷入口
+
+> 启动时若开启「自动检查更新」，会静默检查两个通道并在有更新时点亮徽标。
+
+---
+
+## 模型与上下文长度
+
+### 模型扫描
+
+- 扫描目录由设置项 `models_dir` 决定，默认 `models/`（相对启动器根目录）。
+- 递归扫描所有 `*.basalt`；对 v2/v3 格式读取 64 KiB 头部中的 `part` 字段，分卷包的后续卷（`-02.basalt` 等）不作为独立模型显示。
+- 模型列表按修改时间/大小变化自动刷新，也可点击配置框右上角的刷新按钮手动重扫。
+
+### 上下文上限从哪里来
+
+启动器不猜测模型能力，而是直接读取 `.basalt` 文件 `meta` 段（JSON）里的原生上下文长度：
+
+1. 解析 64 KiB 头部得到 `meta` section 的位置（分卷包会定位到实际承载 `meta` 的那一卷）；
+2. 只流式读取该段（不解析整个 JSON），用正则匹配 `…context_length` / `…max_position_embeddings` 字段，取合法范围内的最大值作为模型上限（例如本机两个 Qwen 模型均为 `1048576`，小型模型可能只有 `512` 或 `32768`）；
+3. 结果按 `(mtime, size)` 缓存，重复扫描不再读盘。
+
+### 选项与约束
+
+- 档位：`512 / 1K / 2K / 4K / 8K / 16K / 32K / 64K / 128K / 256K / 512K / 1M / 2M / 4M`，只保留 **≤ 模型上限** 的档位；若模型上限本身不是 2 的幂，则额外追加该上限值。上限为 512 的模型只会出现 `512` 一个选项；上限为 1M 的模型才会出现 `1M`。
+- 默认值：`min(8192, 模型上限)`；用户的选择保存在 `data/model_state.json` 的 `contexts` 中。
+- 启动引擎时，所选上下文以 `max-context` 写入 `kernel/basalt_config.json` 对应模型条目（并移除旧的 `context` 键）；接口层同样校验 `≤ 模型上限`，超限返回 `BAD_CONTEXT`。
+- 若模型上限未知（`meta` 中无相关字段），下拉框显示「模型默认（上限未知）」，不写入 `max-context`，交由内核按默认处理。
+
+---
+
+## 工作监视（遥测）
+
+`app/telemetry.py` 为纯标准库实现，`/api/telemetry` 每 2 秒采样一次并在界面展示：
+
+| 数据 | 来源 |
+| --- | --- |
+| GPU 利用率、显存利用率、显存已用 / 总量、功耗、功耗上限、温度 | `nvidia-smi --query-gpu=… --format=csv,noheader,nounits`（2.5 秒超时；缺失时进入 60 秒冷却后自动重试，不阻塞界面） |
+| 各进程显存占用 | `nvidia-smi --query-compute-apps=pid,process_name,used_memory`（过滤占用为 0 的条目） |
+| 引擎进程树内存 | `CreateToolhelp32Snapshot` 枚举子孙进程 + `GetProcessMemoryInfo` 求工作集之和，按 PID 归属引擎显存 |
+| 系统内存 / 提交 | `GlobalMemoryStatusEx` |
+| 整机 CPU 占用 | `GetSystemTimes` 两次采样差值 |
+| 引擎状态 | 引擎进程及其子进程；未运行时不归属任何显存/内存 |
+
+- 非 Windows 或缺少 `nvidia-smi` 时各字段优雅降级，界面显示「未检测到可用的 NVIDIA GPU，仅显示内存占用」。
+- 采样结果带 1 秒缓存；引擎 PID 变化时立即重新采样。
+- `本机其它占用` = 系统已用 − 引擎占用（显存同时参考 `nvidia-smi` 进程表）。
+
+---
+
+## 双更新机制（同一更新中心）
+
+两个通道互相独立：内核出错不影响界面，界面更新不会动内核、模型和用户数据。
+
+### 1. 内核更新（跟随上游作者 jesdga95/basalt）
+
+1. 调用 GitHub API `repos/{kernel_repo}/releases/latest`（失败时限流/异常回退到 `releases/latest` 重定向解析）；
+2. 按当前平台选取 `basalt-<tag>-windows-x64.zip`，并从 `release.json` 读取对应 `sha256`；
+3. 点击 **立即更新内核**：确认弹窗（停止引擎 → 下载 → SHA-256 校验 → 解压 → 替换）→ 后台任务以 SSE 推送进度；
+4. 替换流程（`app/kernel.py`）：
+   - 解压到 `data/staging/`（含 zip-slip 路径穿越防护）；
+   - 将旧 `kernel/` 整体移动到 `data/backups/kernel-<旧版本>`；
+   - 把新内核移入 `kernel/`，再将备份里的**非发行版本内容**（`.venv/`、`basalt_config.json` 等）移回新内核；
+   - 任何一步失败立即还原旧内核并报错；
+5. 若 `pyproject.toml` / `uv.lock` 依赖摘要发生变化，自动调用 `uv sync` 同步虚拟环境（也可在系统检查卡片手动点「同步依赖」）；
+6. **回滚**：卡片提供「回滚到 vX」，把当前内核与备份互换，并带回用户数据。
+
+> 保留项：`.venv`、`basalt_config.json` 以及其它不属于发行包的文件永远跟随用户走；模型位于内核目录之外的 `models/`，内核替换不会触及。
+
+### 2. 界面更新（跟随本项目仓库 JGRFW/AICG3D-Basalt）
+
+`ui_repo` 默认指向 `JGRFW/AICG3D-Basalt`。检查逻辑有两条路径：
+
+| 模式 | 触发条件 | 相对版本判定 |
+| --- | --- | --- |
+| **Release 模式（推荐）** | 仓库存在 `releases/latest` 且带有 zip 资产（优先名称含 `-ui-` 或 `launcher` 的 zip） | zip 内 `version.json` 的版本号高于当前，才显示「立即更新界面」 |
+| **分支模式（免发版）** | 没有 Release 或没有 zip 资产 | 仓库默认分支最新提交 SHA 与本地不同，或 `raw/.../version.json` 版本号更高 |
+
+点击 **立即更新界面** 后：
+
+1. 下载 zip → SHA-256 校验（Release 资产带 digest 时）→ 解压到 `data/staging/`；
+2. 在解压结果中定位包含 `ui/index.html` + `app/` + `launcher.py` 的根目录；
+3. 备份当前程序文件到 `data/backups/ui-<旧版本>-<时间戳>/`，然后**仅替换**这些顶层条目：
+   `ui/`、`app/`、`launcher.py`、`version.json`、`README.md`、`LICENSE`、`DISCLAIMER.md`、`AICG3D-Basalt.bat`
+4. `data/`（设置、日志、备份）、`kernel/`（内核与配置）、`models/`（模型权重）**永不被界面更新触碰**；
+5. 对比更新前后的 `app/` + `launcher.py` 目录签名，判断后端是否变化：
+   - 后端有变化 → 弹窗提示「**立即重启启动器**」，自动重启后加载新界面；
+   - 仅前端变化 → 自动刷新页面即生效；
+6. 仅保留最近 3 份界面备份。
+
+---
+
+## 发布一个新版本的界面（维护者流程）
+
+### 首次准备
+
+1. 在 GitHub 新建公开仓库 `JGRFW/AICG3D-Basalt`，把本目录提交并推送（`.gitignore` 已排除 `kernel/`、`models/`、`data/`、`dist/`）：
+
+   ```bat
+   git init
+   git add .
+   git commit -m "feat: AICG3D-Basalt launcher v1.0.0"
+   git branch -M main
+   git remote add origin https://github.com/JGRFW/AICG3D-Basalt.git
+   git push -u origin main
+   ```
+
+2. 若仓库路径有变，请同步修改 `app/settings.py` 中 `DEFAULTS["ui_repo"]` 与 `version.json` 的 `repo` 字段。
+
+### 每次发版
+
+```bat
+python tools/pack_ui_release.py --set-version 1.0.1
+git add -A
+git commit -m "release: UI v1.0.1"
+git tag v1.0.1
+git push origin main --tags
+```
+
+推送 tag 后，`.github/workflows/release.yml` 自动执行：
+
+1. 校验 tag 与 `version.json` 版本号一致；
+2. `compileall` 与 `node --check ui/js/app.js` 静态检查；
+3. 打包 `AICG3D-Basalt-UI-v1.0.1.zip` 及 `.sha256`；
+4. 创建 GitHub Release 并上传资产（如仓库根目录有 `RELEASE_NOTES.md` 则作为发布说明，否则自动生成）。
+
+随后所有用户点击「检查更新 → 立即更新界面」即可升级到 v1.0.1。
+
+> 也可手动发布：`gh release create v1.0.1 dist/AICG3D-Basalt-UI-v1.0.1.zip dist/AICG3D-Basalt-UI-v1.0.1.zip.sha256 --title "AICG3D-Basalt UI v1.0.1" --generate-notes`
+>
+> 如在 Actions 页面手动触发 `Release UI Package`（workflow_dispatch），填写要发布的版本号即可。
+
+### 更新包内容
+
+`tools/pack_ui_release.py` 仅打包以下条目（不含 `data/`、`kernel/`、`models/`、`tools/`、`.github/`）：
+
+```
+AICG3D-Basalt/
+├─ ui/                    前端界面（index.html、css/、js/、favicon.svg）
+├─ app/                   后端（标准库 HTTP 服务、内核管理、界面更新、引擎管理、遥测…）
+├─ launcher.py            入口
+├─ version.json           版本与默认仓库信息
+├─ README.md
+├─ LICENSE
+├─ DISCLAIMER.md
+└─ AICG3D-Basalt.bat
+```
+
+---
+
+## 设置项（`data/settings.json`，可在设置抽屉中修改）
+
+| 键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `ui_repo` | `JGRFW/AICG3D-Basalt` | 界面更新来源仓库，`owner/repo` |
+| `kernel_repo` | `jesdga95/basalt` | 内核更新来源仓库，`owner/repo` |
+| `github_proxy` | 空 | 可选加速前缀，仅用于下载链接，例如 `https://gh-proxy.com/` |
+| `github_token` | 空 | 可选 GitHub Token，提高 API 频率上限；仅保存在本机 |
+| `auto_check_updates` | `true` | 启动时自动检查两个通道 |
+| `kernel_dir` | `kernel` | 内核目录（相对启动器根目录或绝对路径） |
+| `models_dir` | `models` | 模型目录（相对启动器根目录或绝对路径），自动扫描其中 `.basalt` |
+| `config_path` | `kernel/basalt_config.json` | Basalt 配置文件路径 |
+| `uv_path` | 空 | `uv.exe` 路径；留空则按 PATH → `%USERPROFILE%\.local\bin\uv.exe` → `.cargo\bin` → `%LOCALAPPDATA%\Programs\uv` 等顺序自动探测 |
+
+---
+
+## 目录结构
+
+```
+AICG3D-Basalt/
+├─ launcher.py              启动入口（单实例、端口、窗口模式）
+├─ AICG3D-Basalt.bat        Windows 双击启动脚本
+├─ version.json             启动器版本与默认仓库
+├─ app/                     后端（仅标准库）
+│  ├─ app.py                应用装配、状态快照、遥测采样、更新调度、重启
+│  ├─ server.py             本地 HTTP 服务 + SSE 事件流 + 静态资源
+│  ├─ kernel.py             模型扫描与上下文上限、内核安装/更新/回滚、uv 依赖同步、诊断
+│  ├─ engine.py             引擎进程生命周期、健康检查与加载进度、日志采集
+│  ├─ telemetry.py          GPU / 显存 / 内存 / CPU / 进程树遥测
+│  ├─ uiupdate.py           界面自更新（Release / 分支两种模式）
+│  ├─ settings.py           设置读写
+│  ├─ events.py             任务与事件总线（进度、日志、取消）
+│  ├─ net.py                下载、代理、SHA-256
+│  ├─ window.py             pywebview 无边框窗口 / 应用窗口 / 浏览器
+│  └─ util.py               路径、原子写、pid、版本比较、工具函数
+├─ ui/                      前端（原生 HTML/CSS/JS，零依赖）
+├─ models/                  （不入库）模型权重目录 *.basalt，由启动器自动扫描
+├─ tools/
+│  └─ pack_ui_release.py    打包界面更新包
+├─ .github/workflows/       CI 与 tag 自动发版
+├─ kernel/                  （运行时生成，不入库）Basalt 发行包 + .venv + basalt_config.json
+└─ data/                    （运行时生成，不入库）
+   ├─ settings.json
+   ├─ kernel_state.json     内核版本、备份、回滚记录
+   ├─ ui_state.json         界面版本、更新来源、提交 SHA
+   ├─ model_state.json      所选模型与各模型的上下文长度
+   ├─ runtime.json          当前实例 PID / 端口 / 引擎 PID
+   ├─ logs/launcher.log
+   ├─ backups/              kernel-<版本>/ 与 ui-<版本>-<时间戳>/
+   ├─ downloads/            更新包临时下载
+   └─ staging/              解压暂存（启动时自动清理）
+```
+
+---
+
+## 本地 HTTP 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/state` | 完整状态快照：引擎、内核、模型列表（含 `max_context` / `context` / `active_context`）、诊断、更新状态 |
+| GET | `/api/telemetry` | 一次资源占用采样：`gpu`、`engine`、`system`、`others` |
+| GET | `/api/models` | 重新扫描模型目录 |
+| POST | `/api/model/select` | `{name}` 选择模型（写入 `data/model_state.json`） |
+| POST | `/api/model/context` | `{name, max_context}` 设置模型上下文长度，超过模型上限返回 `BAD_CONTEXT` |
+| POST | `/api/engine/start` | `{model?, max_context?}` 写配置并启动引擎 |
+| POST | `/api/engine/restart` | `{model?, max_context?}` 重启引擎并切换配置 |
+| POST | `/api/engine/stop` | 停止引擎 |
+| GET | `/api/events` | SSE：`state`、`job`、`log` |
+| POST | `/api/kernel/check-update` `/api/kernel/update` `/api/kernel/rollback` | 内核更新通道 |
+| POST | `/api/ui/check-update` `/api/ui/update` | 界面更新通道 |
+
+---
+
+## 常见问题
+
+**Q：放进 `kernel/models/` 的模型没有出现在下拉框里？**
+A：模型目录由设置项 `models_dir` 决定，默认是启动器根目录下的 `models/`。把 `.basalt` 文件放进该目录（支持子目录）后，列表会自动刷新，也可点击配置框右上角的刷新按钮。
+
+**Q：上下文下拉框为什么没有 1M 选项？**
+A：选项由模型自身能力决定。启动器从 `.basalt` 的 `meta` 段读取原生最大上下文，只提供不超过该上限的档位；上限为 512 的模型只有 512，上限为 1M 的模型才会出现 1M（并标注「上限」）。超过上限的请求会被后端以 `BAD_CONTEXT` 拒绝。
+
+**Q：启动后进度条停在「正在拉起引擎服务进程」？**
+A：该阶段内核的 `/health` 尚未响应，进度条显示不确定动画；内核开始加载权重后会显示实时百分比。若长时间无响应，请查看运行日志或点击「诊断」。
+
+**Q：工作监视里没有 GPU 数据？**
+A：需要本机可执行 `nvidia-smi`（NVIDIA 驱动自带）。缺失时面板自动降级为仅显示内存与 CPU，并提示原因；60 秒后会自动重试。
+
+**Q：新建配置后启动引擎立即报错 `"models" must be a list of at least one {"model": FILE, ...}`？**
+A：这是 Basalt 对空模型配置的校验。确认 `models/` 中有 `.basalt` 文件并已选中模型后，再点击启动引擎。
+
+**Q：提示未检测到 `uv`？**
+A：安装 uv（`pip install uv` 或官方安装脚本），或在设置中直接填写 `uv.exe` 的绝对路径。未安装 `uv` 不影响启停已就绪的内核，但内核更新后无法自动同步 `.venv`，需手动处理。
+
+**Q：GitHub 访问慢或 API 被限流？**
+A：在设置里填写 `github_proxy`（如 `https://gh-proxy.com/`，仅下载走加速）或 `github_token`（提高 API 限额，同时降低限流概率）。内核检查在 API 异常时会自动回退到 `releases/latest` 重定向。
+
+**Q：更新中心里的「启动器界面」提示「仓库不存在或为私有仓库」？**
+A：确认 `ui_repo` 为 `JGRFW/AICG3D-Basalt` 且仓库已公开；若你 fork 到其它账号，请在设置中改成自己的 `owner/repo`，保存后重新检查。
+
+**Q：界面显示「外部服务」而不是「运行中」？**
+A：检测到端口上已有非本启动器拉起的 Basalt 服务，启动器以只读方式接管其状态（可打开控制台、查看日志，不负责停止，也无法切换其模型）。
+
+**Q：更新到一半失败 / 更新后想退回？**
+A：任何替换失败都会自动还原。已完成的更新可在对应卡片点「回滚到 vX」（内核），界面备份位于 `data/backups/ui-*`。
+
+**Q：双击 bat 没反应 / 报找不到 Python？**
+A：`AICG3D-Basalt.bat` 依次尝试 `py -3` 与 `python`，版本需 ≥ 3.10。失败时保留窗口并提示；详细错误写入 `data/logs/launcher.log`。可直连运行 `python launcher.py --browser` 查看输出。
+
+**Q：没有 WebView2 或不想用原生窗口？**
+A：`python launcher.py --browser` 用默认浏览器打开；或安装 `pip install pywebview` 获得无边框原生窗口。
+
+---
+
+## 安全性说明
+
+- 本地服务只绑定 `127.0.0.1`，端口随机；不对外暴露。
+- 下载链接经 HTTPS，支持 SHA-256 校验（内核来自 `release.json`，界面来自 Release 资产 digest）。
+- 解压实现 zip-slip 防护：拒绝绝对路径、盘符与 `..` 穿越。
+- 所有 JSON 状态文件原子写入（临时文件 + 替换）；替换操作用目录级备份，失败自动回滚。
+- `github_token` 仅存于本机 `data/settings.json`，`/api/state` 对其脱敏只返回 `has_token`。
+- 外链打开仅允许 `github.com`、`huggingface.co`、`basaltllm.com`、`docs.astral.sh`、`python.org`、`discord.gg` 等白名单域。
+
+---
+
+## 开发与调试
+
+```bat
+python launcher.py --browser --port 8765     :: 浏览器模式，固定端口
+python -m compileall -q app launcher.py tools
+node --check ui/js/app.js
+python tools/pack_ui_release.py              :: 本地打界面更新包到 dist/
+```
+
+前端与后端通过 `/api/*` JSON 与 `/api/events`（SSE）通信，事件类型：`state`、`job`、`log`。全部代码无外部依赖，便于审计与二次开发。
+
+---
+
+## 许可与声明
+
+- 本项目以 [MIT License](LICENSE) 开源，版权归 [JGRFW](https://github.com/JGRFW) 所有。
+- 使用前请阅读 [声明与免责（DISCLAIMER.md）](DISCLAIMER.md)：本项目为第三方启动控制台，与 Basalt 上游作者无隶属关系；模型权重、生成内容与硬件负载由使用者自行负责。
+- Basalt 内核及其发行包版权归 [jesdga95/basalt](https://github.com/jesdga95/basalt) 作者所有，内核目录中保留上游 `LICENSE`、`README.md` 与 `THIRD_PARTY_LICENSES`。

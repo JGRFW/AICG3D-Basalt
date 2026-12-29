@@ -1,0 +1,68 @@
+name: Release UI Package
+
+# 打 tag（如 v1.0.1）即自动：校验版本号 → 打包界面更新包 → 创建 GitHub Release 并上传 zip
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的版本号（例如 v1.0.1，需与 version.json 一致）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 校验 tag 与 version.json 一致
+        env:
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python - "$TAG_NAME" <<'PY'
+          import json, sys
+          tag = sys.argv[1].lstrip("v")
+          ver = json.load(open("version.json", encoding="utf-8"))["version"]
+          print(f"tag={tag} version.json={ver}")
+          if tag != ver:
+              sys.exit(f"tag {tag} 与 version.json 的版本号 {ver} 不一致，请先执行 python tools/pack_ui_release.py --set-version {tag}")
+          PY
+
+      - name: 静态检查
+        run: |
+          python -m compileall -q app launcher.py tools
+          node --check ui/js/app.js
+
+      - name: 打包界面更新包
+        run: python tools/pack_ui_release.py
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG_NAME#v}"
+          ZIP="dist/AICG3D-Basalt-UI-v${VER}.zip"
+          SUMS="${ZIP}.sha256"
+          ls -l dist
+          EXTRA=()
+          if [ -f RELEASE_NOTES.md ]; then
+            EXTRA+=(--notes-file RELEASE_NOTES.md)
+          else
+            EXTRA+=(--generate-notes)
+          fi
+          gh release create "v${VER}" "$ZIP" "$SUMS" \
+            --title "AICG3D-Basalt UI v${VER}" \
+            --target "$GITHUB_SHA" \
+            "${EXTRA[@]}"
+          echo "已发布：https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VER}"
