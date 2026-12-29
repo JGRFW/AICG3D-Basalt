@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from . import agents as agents_mod
+from .contextinfo import probe_context
 from .engine import EngineManager
 from .errors import LauncherError
 from .events import EventBus, JobManager
@@ -25,6 +26,8 @@ from .util import (DATA_DIR, FROZEN, LOGS_DIR, RUNTIME_FILE, ROOT, STAGING_DIR, 
 
 DETACHED_PROCESS = 0x00000008 if os.name == "nt" else 0
 CREATE_NEW_PROCESS_GROUP = 0x00000200 if os.name == "nt" else 0
+# 界面「API 接入地址」区域展示并可复制的本机 Key（内核本机默认不校验，供外部 Agent 填充）
+API_ACCESS_KEY = "12345678"
 
 
 class App:
@@ -41,6 +44,7 @@ class App:
         self.modellib = ModelLibrary(self.settings, on_changed=self._model_library_changed)
         self._agents_cache: tuple[float, dict] | None = None
         self._api_probe: dict = {"key": None, "at": 0.0, "models": []}
+        self._ctx_probe: dict = {"port": None, "state": None, "at": 0.0, "data": {"available": False, "reason": "engine_stopped"}}
         self.kernel_check: dict | None = None
         self.ui_check: dict | None = None
         self.started_at = time.time()
@@ -101,12 +105,13 @@ class App:
         except Exception:
             pass
         active = self.jobs.active()
+        api = self.api_info()
         return {
             "app": {"name": info["name"], "version": info["version"], "pid": os.getpid(),
                     "port": self.port, "started_at": self.started_at, "frozen": FROZEN},
             "engine": self.engine.snapshot(),
-            "api": self.api_info(),
-            "agents": self.agents_status(),
+            "api": api,
+            "agents": self.agents_status(api_url=api.get("url") or "", model_id=api.get("model") or ""),
             "kernel": self.kernel.state(),
             "ui": self.uiupdate.current(),
             "models": self.kernel.scan_models(),
@@ -233,17 +238,22 @@ class App:
         base = f"http://127.0.0.1:{port}"
         return {
             "host": "127.0.0.1", "port": port, "base": base, "url": f"{base}/v1", "console": f"{base}/",
+            "key": API_ACCESS_KEY,
             "model": model_id, "context": int(context) if context else None, "source": source,
             "serving": serving, "ready": state == "running", "state": state,
         }
 
-    def agents_status(self, force: bool = False) -> dict:
+    def agents_status(self, force: bool = False, api_url: str | None = None, model_id: str | None = None) -> dict:
         """DeepSeek Harness / WorkBuddy 的安装与配对状态（短缓存，避免每次快照都解析配置）。"""
+        if api_url is None or model_id is None:
+            info = self.api_info()
+            api_url = info.get("url") if api_url is None else api_url
+            model_id = info.get("model") if model_id is None else model_id
         now = time.time()
         if not force and self._agents_cache and now - self._agents_cache[0] < 2.5:
             return self._agents_cache[1]
         try:
-            data = agents_mod.agents_status()
+            data = agents_mod.agents_status(api_url or "", model_id or "")
         except Exception as exc:  # noqa: BLE001
             data = {"error": str(exc)}
         self._agents_cache = (now, data)
@@ -257,7 +267,7 @@ class App:
         result = agents_mod.pair_agent(str(agent or ""), info["url"], info["model"], info.get("context"))
         self._agents_cache = None
         self.publish_state()
-        return {"result": result, "agents": self.agents_status(force=True), "api": info}
+        return {"result": result, "agents": self.agents_status(force=True, api_url=info["url"], model_id=info.get("model") or ""), "api": info}
 
     # ------------------------------------------------------------ 模型库
 
@@ -295,15 +305,37 @@ class App:
         self.publish_state()
         return scan
 
+    def context_sample(self, eng: dict | None = None) -> dict:
+        """工作监视用的上下文占用与读取占比（内核 /slots + /metrics，1.5 秒缓存）。"""
+        if eng is None:
+            try:
+                eng = self.engine.snapshot()
+            except Exception:  # noqa: BLE001
+                eng = {}
+        state = str(eng.get("state") or "stopped")
+        if state not in ("loading", "running"):
+            reason = "engine_stopped" if state in ("stopped", "error") else state
+            return {"available": False, "reason": reason}
+        port = int(eng.get("port") or 8080)
+        now = time.time()
+        cache = self._ctx_probe
+        if cache.get("port") == port and cache.get("state") == state and now - float(cache.get("at") or 0) < 1.5:
+            return cache["data"]
+        data = probe_context(port, timeout=0.7)
+        self._ctx_probe = {"port": port, "state": state, "at": now, "data": data}
+        return data
+
     def telemetry_sample(self) -> dict:
-        """本机资源占用采样（GPU / 显存 / 功耗 / 内存 / 引擎进程）。"""
+        """本机资源占用采样（GPU / 显存 / 功耗 / 内存 / 引擎进程）+ 上下文占用。"""
         try:
             eng = self.engine.snapshot()
         except Exception:
             eng = {}
         pid = eng.get("pid")
         running = bool(eng.get("running")) and bool(pid)
-        return self.telemetry.sample(int(pid) if running else None, running=running)
+        sample = self.telemetry.sample(int(pid) if running else None, running=running)
+        sample["context"] = self.context_sample(eng)
+        return sample
 
     def start_engine(self, model: str | None = None, max_context=None) -> dict:
         """按所选模型与上下文长度启动引擎：先记住选择并写入配置，再拉起 Basalt 服务。"""

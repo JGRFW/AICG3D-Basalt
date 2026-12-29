@@ -55,6 +55,13 @@
     return String(n);
   };
   const fmtCtxFull = (n) => Number(n || 0).toLocaleString('en-US');
+  // 上下文 / 提示词 token 的紧凑展示（12.3K / 64K / 1.5M）
+  const fmtTok = (n) => {
+    n = Number(n) || 0;
+    if (n >= 1048576) return (n / 1048576).toFixed(n >= 10485760 ? 0 : 1).replace(/\.0$/, '') + 'M';
+    if (n >= 1024) return (n / 1024).toFixed(n >= 10240 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return String(Math.round(n));
+  };
   const fmtDur = (sec) => {
     sec = Math.max(0, Math.floor(Number(sec) || 0));
     if (sec < 60) return sec + 's';
@@ -673,6 +680,82 @@
     </svg>`;
   }
 
+  function renderContext(tele) {
+    const c = tele && tele.context && typeof tele.context === 'object' ? tele.context : null;
+    const offText = (reason) => {
+      if (reason === 'engine_stopped' || reason === 'stopped' || reason === 'error') return '引擎未运行';
+      if (reason === 'starting') return '引擎启动中';
+      if (reason === 'loading') return '模型加载中';
+      if (reason === 'no_slots') return '暂无上下文槽位';
+      if (reason === 'unreachable') return '等待内核响应';
+      return '等待上下文数据';
+    };
+    if (!c || !c.available) {
+      const msg = offText(c && c.reason);
+      return `
+        <div class="mon-context">
+          <div class="ctx-card ctx-use is-off">
+            <div class="ctx-head"><span class="ctx-label">${icon('layers')}上下文占用</span><b class="ctx-pct">—</b></div>
+            <div class="ctx-main">—<em>tok</em></div>
+            <div class="ctx-bar"><i style="width:0%"></i></div>
+            <div class="ctx-sub">${esc(msg)}</div>
+          </div>
+          <div class="ctx-card ctx-read is-off">
+            <div class="ctx-head"><span class="ctx-label">${icon('activity')}读取占比</span><b class="ctx-pct">—</b></div>
+            <div class="ctx-main">—<em>tok</em></div>
+            <div class="ctx-bar"><i style="width:0%"></i></div>
+            <div class="ctx-sub">${esc(msg)}</div>
+          </div>
+        </div>`;
+    }
+    const nCtx = Number(c.n_ctx) || 0;
+    const used = Math.max(0, Number(c.used) || 0);
+    const pctRaw = c.pct === null || c.pct === undefined
+      ? (nCtx > 0 ? used / nCtx * 100 : null)
+      : Number(c.pct);
+    const pct = pctRaw === null || !isFinite(pctRaw) ? null : clamp(pctRaw, 0, 100);
+    const level = pctRaw === null ? '' : pctRaw >= 95 ? ' danger' : pctRaw >= 85 ? ' warn' : '';
+    const stateTxt = ({ prefill: '正在读取提示词', decoding: '正在生成', idle: '空闲 · 保留上次上下文',
+      asleep: '休眠', preempted: '等待显存' })[c.state] || (c.state || '');
+    const warnTxt = pctRaw !== null && pctRaw >= 95 ? '即将超出上下文上限'
+      : pctRaw !== null && pctRaw >= 85 ? '接近上下文上限' : '';
+    const ctxSub = [warnTxt, stateTxt].filter(Boolean).join(' · ') || '等待请求';
+    const useCard = `
+      <div class="ctx-card ctx-use${level}" title="当前槽位已持有的上下文 token ÷ 上下文上限；达到 85% 预警、95% 危险">
+        <div class="ctx-head"><span class="ctx-label">${icon('layers')}上下文占用</span><b class="ctx-pct">${pctRaw === null ? '—' : Math.round(pctRaw) + '%'}</b></div>
+        <div class="ctx-main">${fmtTok(used)}<em>/ ${nCtx ? fmtTok(nCtx) : '—'} tok</em></div>
+        <div class="ctx-bar"><i style="width:${pct === null ? 0 : pct.toFixed(1)}%"></i></div>
+        <div class="ctx-sub">${esc(ctxSub)}</div>
+      </div>`;
+
+    const req = c.request || {};
+    const pre = c.prefill || {};
+    let readPctRaw = req.read_pct === null || req.read_pct === undefined ? null : Number(req.read_pct);
+    let readPctText = readPctRaw === null || !isFinite(readPctRaw) ? '—' : Math.round(readPctRaw) + '%';
+    let readMain = '—<em>tok</em>';
+    let readSub = '暂无请求记录';
+    let readTitle = '上次请求中未命中前缀缓存、需要实际读取的提示词 token ÷ 提示词总量';
+    if (c.state === 'prefill' && pre.pct !== null && pre.pct !== undefined) {
+      readPctRaw = Number(pre.pct);
+      readPctText = Math.round(readPctRaw) + '%';
+      readMain = `${fmtTok(pre.done)}<em>/ ${fmtTok(pre.total)} tok</em>`;
+      readSub = '正在读取提示词 · 读取进度';
+      readTitle = '当前请求提示词的读取进度：已读取 token ÷ 提示词总量';
+    } else if (readPctRaw !== null && isFinite(readPctRaw) && Number(req.prompt) > 0) {
+      readMain = `${fmtTok(req.read)}<em>/ ${fmtTok(req.prompt)} tok</em>`;
+      readSub = `缓存命中 ${Math.round(Number(req.cached_pct) || 0)}% · ${req.source === 'current' ? '当前请求' : '上次请求'}`;
+    }
+    const readPct = readPctRaw === null || !isFinite(readPctRaw) ? null : clamp(readPctRaw, 0, 100);
+    const readCard = `
+      <div class="ctx-card ctx-read" title="${esc(readTitle)}">
+        <div class="ctx-head"><span class="ctx-label">${icon('activity')}读取占比</span><b class="ctx-pct">${readPctText}</b></div>
+        <div class="ctx-main">${readMain}</div>
+        <div class="ctx-bar"><i style="width:${readPct === null ? 0 : readPct.toFixed(1)}%"></i></div>
+        <div class="ctx-sub">${esc(readSub)}</div>
+      </div>`;
+    return `<div class="mon-context">${useCard}${readCard}</div>`;
+  }
+
   function renderMonitor() {
     const root = $('#monitor');
     if (!root) return;
@@ -811,7 +894,7 @@
         </div>
       </div>`;
 
-    root.innerHTML = `${head}${topHtml}<div class="mon-bars">${vramBar}${ramBar}</div>${sparksHtml}${othersHtml}`;
+    root.innerHTML = `${head}${topHtml}<div class="mon-bars">${vramBar}${ramBar}</div>${renderContext(tele)}${sparksHtml}${othersHtml}`;
   }
 
   async function fetchTelemetry() {
@@ -1400,6 +1483,14 @@
     toast(ok ? `已复制 API 地址：<code>${esc(url)}</code>` : '复制失败，请手动选择地址复制', ok ? 'success' : 'error');
   }
 
+  async function copyApiKey() {
+    const st = S.state;
+    const key = st && st.api && st.api.key;
+    if (!key) { toast('API Key 暂不可用', 'warn'); return; }
+    const ok = await copyText(key);
+    toast(ok ? `已复制 API Key：<code>${esc(key)}</code>` : '复制失败，请手动选择 API Key 复制', ok ? 'success' : 'error');
+  }
+
   async function copyModelId() {
     const st = S.state;
     const id = st && st.api && st.api.model;
@@ -1416,6 +1507,7 @@
     if (!sigChanged(S, 'api', JSON.stringify(api))) return;
     const port = api.port || 8080;
     const url = api.url || `http://127.0.0.1:${port}/v1`;
+    const apiKey = api.key || '12345678';
     const modelId = api.model || '';
     const ctx = api.context ? fmtCtx(api.context) : '';
     const serving = !!api.serving;
@@ -1436,6 +1528,11 @@
       <div class="api-url" title="点击右侧按钮复制，或手动选择文本">
         <code id="api-url-text">${esc(url)}</code>
         <button class="btn ghost sm" data-action="copy-api-url">${icon('copy')}复制地址</button>
+      </div>
+      <div class="api-key" title="API Key：填入客户端的密钥字段即可，点击右侧按钮复制">
+        <span class="api-model-label">API Key</span>
+        <code id="api-key-text">${esc(apiKey)}</code>
+        <button class="icon-btn sm" data-action="copy-api-key" title="复制 API Key">${icon('copy')}</button>
       </div>
       <div class="api-model${modelId ? '' : ' is-empty'}">
         <span class="api-model-label">模型 ID</span>
@@ -1506,7 +1603,7 @@
         <span class="am-api" title="${esc(url)}">${esc(url || '—')}</span>
       </div>
       ${rows}
-      <div class="agent-menu-foot">${icon('info')}<span>点一下即把当前 API 地址、模型 ID${apiInfo.context ? ' 与上下文长度' : ''}写入对应 Agent（先自动备份原配置，不改动其它设置）。配对后重启该客户端生效。</span></div>`;
+      <div class="agent-menu-foot">${icon('info')}<span>点一下即把当前 API 地址、模型 ID${apiInfo.context ? ' 与上下文长度' : ''}，以及 API Key <code>123456</code> 写入对应 Agent（先自动备份原配置，不改动其它设置）。配对后重启该客户端生效。</span></div>`;
   }
 
   function pairBtnLabel(paired) { return paired ? '重新配对' : '一键配对'; }
@@ -1532,7 +1629,7 @@
       const extra = [];
       if (res.provider) extra.push('provider ' + res.provider);
       if (res.backup || (res.targets || []).some((t) => t.backup)) extra.push('已备份原配置');
-      toast(`${esc(def.name)} 配对成功：已写入 <b>${esc(apiInfo.url || '')}</b> · 模型 <code>${esc(apiInfo.model || '')}</code><br><span class="t-sub">写入 ${esc(where)}${extra.length ? ' · ' + esc(extra.join(' · ')) : ''}；请重启 ${esc(def.name)} 后生效</span>`, 'success', { duration: 8500 });
+      toast(`${esc(def.name)} 配对成功：已写入 <b>${esc(apiInfo.url || '')}</b> · 模型 <code>${esc(apiInfo.model || '')}</code> · API Key <code>${esc(res.apiKey || '123456')}</code><br><span class="t-sub">写入 ${esc(where)}${extra.length ? ' · ' + esc(extra.join(' · ')) : ''}；请重启 ${esc(def.name)} 后生效</span>`, 'success', { duration: 8500 });
     } catch (e) {
       toast(`${esc(def.name)} 配对失败：${esc(e.message)}`, 'error', { duration: 7000 });
       if (S.agentsOpen) renderAgentMenu();
@@ -2547,6 +2644,7 @@
     'open-console': () => { openBrowser(); },
     'open-browser': () => { openBrowser(); },
     'copy-api-url': () => { copyApiUrl(); },
+    'copy-api-key': () => { copyApiKey(); },
     'copy-model-id': () => { copyModelId(); },
     'agent-menu': () => { toggleAgentMenu(); },
     'agent-pair': (el) => { pairAgent(el.dataset.agent, el); },

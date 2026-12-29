@@ -19,7 +19,7 @@
 | **引擎控制** | 启动 / 停止 / 重启 Basalt 服务，自动识别 `starting → loading → running`，**加载进度条实时显示 0% → 100%**（来自内核 `/health` 的 `percent`，未上报时显示不确定动画），实时健康检查，捕获 stdout/stderr 到日志面板 |
 | **模型与上下文** | 自动扫描 `models/` 目录中的 `.basalt` 模型（含子目录，自动忽略分卷包 `-02` 之后的卷）；下拉选择模型即可启动；**上下文长度按模型原生上限生成选项**（模型上限 512 只有 512，上限 1M 才有 1M 档位，超限会被拒绝） |
 | **工作监视** | GPU 利用率环形仪表、实时功耗（`功耗 / 上限`）、核心温度、显存 VRAM 分段条（引擎 / 其它）、内存 RAM 分段条、GPU 负载与功耗历史曲线、本机其它占用（显存 / 内存 / CPU），并可显示引擎进程树的内存与显存归属 |
-| **API 接入条** | 顶栏下方常驻显示 OpenAI 兼容接口地址（如 `http://127.0.0.1:8080/v1`）与对外模型 ID，一键复制给其它智能体；引擎运行中可点击「打开浏览器」显式打开 Basalt 网页控制台 |
+| **API 接入条** | 顶栏下方常驻显示 OpenAI 兼容接口地址（如 `http://127.0.0.1:8080/v1`）、API Key（`12345678`，可一键复制）与对外模型 ID，一键复制给其它智能体；引擎运行中可点击「打开浏览器」显式打开 Basalt 网页控制台 |
 | **Agent 一键配对** | 点一下即可把当前 API 地址、模型 ID 与上下文长度写入 **DeepSeek Harness**（`~/.dsh/profiles/*/cordis.patch.yml`）与 **WorkBuddy**（`~/.workbuddy/models.json`），自动备份原配置、幂等、不触碰其它 provider 与自定义模型 |
 | **模型库（顶栏）** | 内置「官方 Basalt 模型」（Hugging Face 作者 `jesdga`）与「社区非官方模型」两个标签页，展示量化规格、分卷、大小、热度与本地安装/可更新状态；支持搜索、分卷整包下载、进度/取消/断点续下、下载完成自动识别为已安装。默认走国内镜像 `hf-mirror.com`（可在设置中关闭） |
 | **更新中心（同一框两行）** | **Basalt 内核**更新与**启动器界面**更新位于同一张卡片内，各自独立检查、独立更新：内核更新下载官方 zip 并直接替换当前内核（保留模型、配置、虚拟环境，自动 `uv sync`，支持回滚）；界面更新用 zip 替换 `ui/`、`app/`、`launcher.py` 等程序文件（保留 `data/`、`kernel/`、`models/`） |
@@ -86,10 +86,10 @@ python launcher.py
 
 界面采用「上二下一」栅格：顶部是品牌与快捷导航，其下为常驻 API 接入条；第一行左侧为引擎卡片、右侧为工作监视卡片（等高），第二行为占满整宽的更新中心，其下为三列系统检查，最后为运行日志。
 
-- **顶部**：品牌标识、**模型库**、**Agent 配对**（带已配对数量徽标）、当前界面版本 `启动器 v1.1.1`、内核版本 `内核 v0.12.0`、设置（齿轮）
-- **API 接入条**（顶栏下方常驻）：闪电图标 +「API 接入地址」+ OpenAI 兼容地址（`http://127.0.0.1:<端口>/v1`）与「复制地址」；「模型 ID」+ 模型名（稳定 alias）与复制按钮 + 上下文长度标签；右侧服务状态（服务就绪 / 加载模型中 / 启动中 / 引擎未启动 / 引擎异常）与「打开浏览器」按钮（引擎运行中可用）
+- **顶部**：品牌标识、**模型库**、**Agent 配对**（带已配对数量徽标）、当前界面版本 `启动器 v1.1.2`、内核版本 `内核 v0.12.0`、设置（齿轮）
+- **API 接入条**（顶栏下方常驻）：闪电图标 +「API 接入地址」+ OpenAI 兼容地址（`http://127.0.0.1:<端口>/v1`）与「复制地址」；「API Key」+ 固定值 `12345678` 与复制按钮；「模型 ID」+ 模型名（稳定 alias）与复制按钮 + 上下文长度标签；右侧服务状态（服务就绪 / 加载模型中 / 启动中 / 引擎未启动 / 引擎异常）与「打开浏览器」按钮（引擎运行中可用）
 - **模型库弹窗**（顶栏「模型库」）：两个标签页「官方 Basalt 模型」与「社区非官方模型」；右上角显示当前使用的是 `hf-mirror.com 镜像` 还是 `huggingface.co`，带搜索框、刷新目录与打开模型目录按钮；每行展示名称、官方/社区徽标、已安装/有更新/已下载 n/N 状态、规格、仓库、文件、协议、下载量、更新时间、大小与热度排名，操作按钮为「页面」与「下载 / 继续下载 / 更新 / 已安装」；下载任务在任务弹窗中展示进度并支持取消，完成后返回模型库并自动识别为已安装
-- **Agent 配对菜单**（顶栏「Agent 配对」）：显示 DeepSeek Harness 与 WorkBuddy 的安装/配对状态、当前指向的地址与模型 ID，各自有「一键配对 / 重新配对」按钮；菜单底部说明会先自动备份原配置、不改动其它设置、配对后重启对应客户端生效
+- **Agent 配对菜单**（顶栏「Agent 配对」）：显示 DeepSeek Harness 与 WorkBuddy 的安装/配对状态、当前指向的地址与模型 ID，各自有「一键配对 / 重新配对」按钮；配对时会一并写入 API Key `123456`，菜单底部说明会先自动备份原配置、不改动其它设置、配对后重启对应客户端生效
 - **01 ENGINE · 引擎状态**
   - 六边形能量核心随引擎状态变化（已停止 / 启动中 / 加载中 / 运行中 / 异常）
   - **加载进度条**：待机 0% → 启动中（不确定动画）→ 加载中显示实时百分比与已用时 → 运行中 100%（完成态）；加载过程中模型与上下文选择被锁定，停止按钮旁显示进度提示
@@ -100,6 +100,7 @@ python launcher.py
   - GPU 利用率环形仪表（≥90% 变热色）
   - 2×2 信息块：功耗（含上限）、核心温度、CPU·本机（整机处理器负载）、引擎内存（引擎所有子进程工作集之和 + 进程名）
   - 显存 VRAM 分段条：已用 / 总量 / 百分比，并分「引擎 / 其它」两段；内存 RAM 同理（引擎 / 其它）
+  - **上下文占用 / 读取占比**：读取内核 `/slots` 与 `/metrics`，显示当前槽位上下文 `已用 / 上限`（百分比，≥85% 预警、≥95% 危险）；读取占比显示上次请求未命中缓存的实际读取比例与缓存命中率，提示词 prefill 阶段显示实时读取进度
   - GPU 负载曲线与功耗曲线（最近 48 个采样点）
   - 底部「本机其它占用」：显存、内存、CPU 芯片，其它显存进程可在悬停提示中查看
 - **03 UPDATES · 更新中心**（同一张卡片、上下两行）
@@ -119,6 +120,7 @@ python launcher.py
 ### API 接入地址与模型 ID
 
 - 地址取自当前 Basalt 配置/运行实例的 `server.port`，格式为 `http://127.0.0.1:<端口>/v1`（OpenAI 兼容），例如 `http://127.0.0.1:8080/v1`；上下方显示 `http://127.0.0.1:<端口>/` 为网页控制台。
+- API Key 固定显示为 `12345678`（本机内核默认不校验 Key，任意非空值均可通过；界面提供一键复制，方便填入其它智能体客户端）。
 - 写配置时启动器会给所选模型条目补上稳定的 API 模型 ID（`alias = 文件名去掉 .basalt 后的规范化名称`，如 `Qwen4-35B-A3B-Uncensored-NVFP4`，冲突时加 `-2`），因此无论引擎是否已启动，界面都能给出一致的模型 ID。
 - 引擎运行中，启动器会优先探测 `GET /v1/models` 获取内核实际对外提供的模型 ID 与上下文长度；未启动时按「配置 alias → 由配置模型名派生 → 当前所选模型」依次回退。
 - 复制按钮使用系统剪贴板 API；在 WebView 内不可用时自动降级为兼容复制方式。
@@ -133,8 +135,8 @@ python launcher.py
 
 | Agent | 写入文件 | 写入内容 | 说明 |
 | --- | --- | --- | --- |
-| **DeepSeek Harness** | `~/.dsh/profiles/{desktop,web}/cordis.patch.yml` | `llm-pi-ai` 节点中 basalt provider 的 `baseURL`、`models[0]`（`id` / `name` / `contextWindow` / 保留原有 `maxOutputTokens`、`input`、`reasoningEfforts`）与 `agent-default-model` 的 `provider` / `model` | 保留文件顶部注释、其它 provider（如 `strata`）与其它插件节点；缺少 `BASALT_API_KEY` 时在 `~/.dsh/.env` 追加占位值（Basalt 本机不校验 Key） |
-| **WorkBuddy** | `~/.workbuddy/models.json` | 标记 `_basaltConsoleManaged: true` 的自定义模型条目：`id`、`name`、`url`、`maxInputTokens`（取 `min(上下文, 524000)`）、`maxOutputTokens`、推理档位等 | 合并并替换旧的托管条目，保留非托管自定义模型；保留原有名称与字段风格 |
+| **DeepSeek Harness** | `~/.dsh/profiles/{desktop,web}/cordis.patch.yml` | `llm-pi-ai` 节点中 basalt provider 的 `baseURL`、`models[0]`（`id` / `name` / `contextWindow` / 保留原有 `maxOutputTokens`、`input`、`reasoningEfforts`）与 `agent-default-model` 的 `provider` / `model`；同时在 `~/.dsh/.env` 写入 `BASALT_API_KEY=123456`，若 `~/.dsh/.credentials.yaml` 的 `refs` 中已有 `BASALT_API_KEY` 也同步更新为 `123456` | 保留文件顶部注释、其它 provider（如 `strata`）与其它插件节点；写入真实可用的 API Key，配对后 Agent 可直接调用 |
+| **WorkBuddy** | `~/.workbuddy/models.json` | 标记 `_basaltConsoleManaged: true` 的自定义模型条目：`id`、`name`、`url`、`apiKey: "123456"`、`maxInputTokens`（取 `min(上下文, 524000)`）、`maxOutputTokens`、推理档位等 | 合并并替换旧的托管条目，保留非托管自定义模型；WorkBuddy 重写文件丢掉托管标记时，仍按本机地址 + 模型 ID/API 地址识别已配对并避免重复写入 |
 
 - 每次写入前在同目录生成 `*.bak-YYYYMMDD-HHMMSS-mmm` 备份；重复配对结果一致（幂等）。
 - 可通过环境变量 `DSH_HOME`、`WORKBUDDY_HOME` 重定向配置目录（便于测试或多用户隔离）。
@@ -330,6 +332,7 @@ AICG3D-Basalt/
 │  ├─ kernel.py             模型扫描与上下文上限、API alias、内核安装/更新/回滚、uv 依赖同步、诊断
 │  ├─ engine.py             引擎进程生命周期、健康检查与加载进度、日志采集
 │  ├─ telemetry.py          GPU / 显存 / 内存 / CPU / 进程树遥测
+│  ├─ contextinfo.py        内核 /slots + /metrics 探测：上下文占用与读取占比（供工作监视）
 │  ├─ modellib.py           模型库：Hugging Face 官方/社区目录、安装检测、分卷整包下载
 │  ├─ agents.py             Agent 一键配对：DeepSeek Harness / WorkBuddy 配置写入与备份
 │  ├─ uiupdate.py           界面自更新（Release / 分支两种模式；frozen 模式只更新外置 ui 与 version.json）

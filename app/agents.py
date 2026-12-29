@@ -22,6 +22,9 @@ DSH_PROVIDER_API_KEY_ENV = "BASALT_API_KEY"
 DSH_PROVIDER_ID = "basalt"
 DSH_PROFILES = ("desktop", "web")
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+# 本机 Basalt 内核不校验 Key，但 DeepSeek Harness / WorkBuddy 的客户端会要求存在一个 Key，
+# 配对时统一写入这个固定值，保证 Agent 配对后即可直接调用。
+AGENT_PAIR_API_KEY = "123456"
 
 
 # ------------------------------------------------------------------ 小工具
@@ -152,37 +155,105 @@ def _dsh_model_entry(existing: dict | None, model_id: str, context: int | None) 
     return entry
 
 
-def _dsh_env_has_key(home: Path, env_name: str) -> bool:
-    env_file = home / ".env"
-    if env_file.is_file():
-        try:
-            for line in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                if re.match(rf"^\s*(?:export\s+)?{re.escape(env_name)}\s*=", line):
-                    return True
-        except Exception:  # noqa: BLE001
-            pass
-    cred = home / ".credentials.yaml"
-    if cred.is_file():
-        try:
-            if re.search(rf"^\s*{re.escape(env_name)}\s*:", cred.read_text(encoding="utf-8", errors="replace"), re.M):
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-    return False
+def _unquote_yaml_scalar(raw: str) -> str:
+    s = (raw or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    return s
 
 
-def _dsh_ensure_env(home: Path, env_name: str) -> str:
-    """确保 apiKeyEnv 有值（Basalt 本机不校验 Key，占位即可）。返回动作说明。"""
-    if _dsh_env_has_key(home, env_name):
-        return "kept"
+def _dsh_ensure_env_file(home: Path, env_name: str, api_key: str) -> str:
+    """写入或更新 ~/.dsh/.env 中的 apiKeyEnv 值。返回 kept / written / updated。"""
     env_file = home / ".env"
     old = env_file.read_text(encoding="utf-8", errors="replace") if env_file.is_file() else ""
-    sep = "" if (not old or old.endswith("\n")) else "\n"
-    _atomic_write(env_file, old + sep + f"{env_name}=basalt-local\n")
+    pat = re.compile(rf"^\s*(?:export\s+)?{re.escape(env_name)}\s*=\s*(.*?)\s*$")
+    out, found, changed = [], False, False
+    for line in old.splitlines(keepends=True):
+        raw = line.rstrip("\r\n")
+        nl = line[len(raw):] or "\n"
+        m = pat.match(raw)
+        if m and not found:
+            found = True
+            if _unquote_yaml_scalar(m.group(1)) == api_key:
+                out.append(line)
+            else:
+                out.append(f"{env_name}={api_key}{nl}")
+                changed = True
+        else:
+            out.append(line)
+    if not found:
+        sep = "" if (not old or old.endswith("\n")) else "\n"
+        out.append(f"{sep}{env_name}={api_key}\n")
+        changed = True
+    if not changed:
+        return "kept"
+    if env_file.is_file() and old:
+        _backup(env_file)
+    _atomic_write(env_file, "".join(out))
+    return "written" if not found else "updated"
+
+
+def _dsh_ensure_credential_ref(home: Path, env_name: str, api_key: str) -> str:
+    """DSH 的凭据引用文件里若已有该 Key，一并更新为可调用的真实值（保留其它字段/记录）。"""
+    cred = home / ".credentials.yaml"
+    if not cred.is_file():
+        return "missing"
+    try:
+        text = cred.read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return "unreadable"
+    lines = text.splitlines(keepends=True)
+    refs_idx = None
+    for i, line in enumerate(lines):
+        if re.match(r"^refs\s*:\s*(?:#.*)?$", line.rstrip("\r\n")):
+            refs_idx = i
+            break
+    if refs_idx is None:
+        return "no_refs"
+    end = len(lines)
+    for j in range(refs_idx + 1, len(lines)):
+        raw = lines[j].rstrip("\r\n")
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw[0].isspace():
+            end = j
+            break
+    key_re = re.compile(rf"^(\s+){re.escape(env_name)}\s*:\s*(.*?)\s*$")
+    found = None
+    for j in range(refs_idx + 1, end):
+        m = key_re.match(lines[j].rstrip("\r\n"))
+        if m:
+            found = (j, m)
+            break
+    quoted = json.dumps(str(api_key))
+    if found:
+        j, m = found
+        if _unquote_yaml_scalar(m.group(2)) == str(api_key):
+            return "kept"
+        raw = lines[j]
+        nl = raw[len(raw.rstrip("\r\n")):] or "\n"
+        lines[j] = f"{m.group(1)}{env_name}: {quoted}{nl}"
+        action = "updated"
+    else:
+        lines.insert(refs_idx + 1, f"  {env_name}: {quoted}\n")
+        action = "written"
+    _backup(cred)
+    _atomic_write(cred, "".join(lines))
+    return action
+
+
+def _dsh_ensure_env(home: Path, env_name: str, api_key: str) -> str:
+    """确保 apiKeyEnv 有可用的 Key 值（.env 与 .credentials.yaml 同步）。返回动作说明。"""
+    env_action = _dsh_ensure_env_file(home, env_name, api_key)
+    cred_action = _dsh_ensure_credential_ref(home, env_name, api_key)
+    if env_action == "kept" and cred_action in ("kept", "missing", "no_refs", "unreadable"):
+        return "kept"
+    if env_action == "updated" or cred_action == "updated":
+        return "updated"
     return "written"
 
 
-def _pair_dsh_profile(path: Path, url: str, model_id: str, context: int | None) -> dict:
+def _pair_dsh_profile(path: Path, url: str, model_id: str, context: int | None, api_key: str) -> dict:
     text = path.read_text(encoding="utf-8")
     header = _leading_comments(text)
     data = _load_yaml_doc(text)
@@ -233,9 +304,9 @@ def _pair_dsh_profile(path: Path, url: str, model_id: str, context: int | None) 
 
     backup = _backup(path)
     _atomic_write(path, _dump_yaml_doc(data, header))
-    env_action = _dsh_ensure_env(dsh_home(), api_key_env)
+    env_action = _dsh_ensure_env(dsh_home(), api_key_env, api_key)
     return {"profile": path.parent.name, "path": str(path), "action": action, "backup": backup,
-            "provider": pid, "apiKeyEnv": api_key_env, "env": env_action}
+            "provider": pid, "apiKeyEnv": api_key_env, "apiKey": api_key, "env": env_action}
 
 
 def dsh_status() -> dict:
@@ -281,23 +352,23 @@ def dsh_status() -> dict:
     return info
 
 
-def pair_dsh(url: str, model_id: str, context: int | None) -> dict:
+def pair_dsh(url: str, model_id: str, context: int | None, api_key: str = AGENT_PAIR_API_KEY) -> dict:
     home = dsh_home()
     profiles = _dsh_profiles(home)
     if not profiles:
         raise LauncherError("未检测到 DeepSeek Harness（缺少 ~/.dsh/profiles 下的 desktop / web 配置）", "DSH_MISSING")
     results = []
     for prof in profiles:
-        results.append(_pair_dsh_profile(prof / "cordis.patch.yml", url, model_id, context))
+        results.append(_pair_dsh_profile(prof / "cordis.patch.yml", url, model_id, context, api_key))
     return {"agent": "deepseek-harness", "url": url, "model": model_id, "provider": results[0]["provider"],
-            "targets": results, "home": str(home)}
+            "apiKey": api_key, "targets": results, "home": str(home)}
 
 
 # ------------------------------------------------------------------ WorkBuddy
 
 _WB_TEMPLATE = {
     "vendor": "Custom",
-    "apiKey": "local",
+    "apiKey": AGENT_PAIR_API_KEY,
     "supportsToolCall": True,
     "supportsImages": True,
     "supportsReasoning": True,
@@ -312,7 +383,27 @@ def _wb_managed(entry: dict) -> bool:
     return bool(isinstance(entry, dict) and entry.get("_basaltConsoleManaged"))
 
 
-def wb_status() -> dict:
+def _wb_basalt_entry(entry: dict, url: str = "", model_id: str = "") -> bool:
+    """是否为启动器写入的 Basalt 自定义模型条目。
+
+    WorkBuddy 保存 models.json 时可能会丢弃 `_basaltConsoleManaged` 标记，
+    因此同时按「本机地址 + 当前模型 ID / 当前 API 地址」识别，避免重复配对产生重复条目。
+    """
+    if not isinstance(entry, dict):
+        return False
+    if _wb_managed(entry):
+        return True
+    eurl = str(entry.get("url") or "")
+    if not _is_local_url(eurl):
+        return False
+    if model_id and str(entry.get("id") or "") == str(model_id):
+        return True
+    if url and eurl.rstrip("/") == str(url).rstrip("/"):
+        return True
+    return False
+
+
+def wb_status(url: str = "", model_id: str = "") -> dict:
     home = workbuddy_home()
     path = home / "models.json"
     info = {"installed": home.is_dir() and path.is_file(), "path": str(path), "paired": False, "model": "",
@@ -329,7 +420,7 @@ def wb_status() -> dict:
         info["error"] = "models.json 结构不是数组"
         return info
     for it in items:
-        if _wb_managed(it):
+        if _wb_basalt_entry(it, url, model_id):
             info["entries"].append({"id": it.get("id"), "url": it.get("url")})
             if _is_local_url(it.get("url", "")) and it.get("id"):
                 info["paired"] = True
@@ -338,7 +429,7 @@ def wb_status() -> dict:
     return info
 
 
-def pair_workbuddy(url: str, model_id: str, context: int | None) -> dict:
+def pair_workbuddy(url: str, model_id: str, context: int | None, api_key: str = AGENT_PAIR_API_KEY) -> dict:
     home = workbuddy_home()
     path = home / "models.json"
     if not home.is_dir():
@@ -366,6 +457,7 @@ def pair_workbuddy(url: str, model_id: str, context: int | None) -> dict:
     new_entry["id"] = model_id
     new_entry["name"] = model_id
     new_entry["url"] = url
+    new_entry["apiKey"] = api_key
     if context:
         new_entry["maxInputTokens"] = int(min(int(context), _WB_MAX_INPUT_CAP))
     if not isinstance(new_entry.get("reasoning"), dict):
@@ -373,8 +465,10 @@ def pair_workbuddy(url: str, model_id: str, context: int | None) -> dict:
 
     kept = []
     insert_at = None
+    replaced = 0
     for it in items:
-        if _wb_managed(it):
+        if _wb_basalt_entry(it, url, model_id):
+            replaced += 1
             if insert_at is None:
                 insert_at = len(kept)
             continue
@@ -385,14 +479,14 @@ def pair_workbuddy(url: str, model_id: str, context: int | None) -> dict:
 
     backup = _backup(path) if path.is_file() else ""
     _atomic_write(path, json.dumps(kept, ensure_ascii=False, indent=2) + "\n")
-    return {"agent": "workbuddy", "url": url, "model": model_id, "path": str(path), "backup": backup,
-            "replaced": sum(1 for it in items if _wb_managed(it)), "total": len(kept)}
+    return {"agent": "workbuddy", "url": url, "model": model_id, "apiKey": api_key, "path": str(path),
+            "backup": backup, "replaced": replaced, "total": len(kept)}
 
 
 # ------------------------------------------------------------------ 汇总
 
-def agents_status() -> dict:
-    return {"deepseek-harness": dsh_status(), "workbuddy": wb_status()}
+def agents_status(api_url: str = "", model_id: str = "") -> dict:
+    return {"deepseek-harness": dsh_status(), "workbuddy": wb_status(api_url, model_id)}
 
 
 def pair_agent(agent: str, url: str, model_id: str, context: int | None = None) -> dict:
