@@ -128,7 +128,6 @@
     ctxTimer: 0,
     tele: null,           // 遥测采样（/api/telemetry）
     teleErr: false,
-    teleAt: 0,
     teleTs: 0,
     teleHist: { util: [], power: [] },   // 最近 48 次采样（约 1.5 分钟）用于绘制负载曲线
   };
@@ -814,7 +813,6 @@
   function renderMonitor() {
     const root = $('#monitor');
     if (!root) return;
-    const st = S.state;
     const tele = S.tele;
     const head = `
       <div class="card-head mon-head">
@@ -971,7 +969,6 @@
         }
         S.tele = tele;
         S.teleErr = false;
-        S.teleAt = Date.now();
       }
     } catch (e) {
       S.teleErr = true;
@@ -1527,7 +1524,6 @@
       toast(`已在浏览器打开 Basalt 网页控制台：<code>${esc(r.url || '')}</code>`, 'success', { duration: 4500 });
     } catch (e) { toast('无法打开浏览器：' + esc(e.message), 'error', { duration: 5000 }); }
   }
-  const openConsole = openBrowser;  // 兼容旧引用
 
   // ------------------------------------------------------------------ API 接入条 / 复制 / 打开浏览器
 
@@ -2691,8 +2687,6 @@
   const ACTIONS = {
     'open-settings': () => openDrawer(),
     'close-settings': () => closeDrawer(),
-    'check-kernel': () => checkKernel(false),
-    'check-ui': () => checkUi(false),
     'check-all': async () => { await Promise.all([checkKernel(false), checkUi(false)]); },
     'update-kernel': () => startKernelUpdateFlow(),
     'update-ui': () => startUiUpdateFlow(),
@@ -2701,7 +2695,6 @@
     'engine-stop': () => { stopEngine(); },
     'engine-restart': () => { restartEngine(); },
     'refresh-models': () => { refreshModels(false); },
-    'open-console': () => { openBrowser(); },
     'open-browser': () => { openBrowser(); },
     'copy-api-url': () => { copyApiUrl(); },
     'copy-api-key': () => { copyApiKey(); },

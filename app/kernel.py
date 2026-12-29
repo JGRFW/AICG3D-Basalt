@@ -16,7 +16,7 @@ from .errors import LauncherError
 from .events import Cancelled, Job
 from .net import NetError, apply_proxy, download, get_json, head_final_url
 from .settings import Settings
-from .util import (BACKUPS_DIR, DOWNLOADS_DIR, KERNEL_STATE_FILE, MODEL_STATE_FILE, ROOT, STAGING_DIR,
+from .util import (BACKUPS_DIR, DOWNLOADS_DIR, KERNEL_STATE_FILE, MODEL_STATE_FILE, STAGING_DIR,
                    cmp_version, decode_bytes, human_size, read_json, rmtree_force, sha256_file, write_json)
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -27,8 +27,6 @@ RELEASE_TOP_LEVEL = {
     "pyproject.toml", "serve", "tools", "uv.lock", "CMakeLists.txt", "assets", "AGENTS.md",
     "CONTRIBUTING.md",
 }
-# 明确保留的用户数据（即使上游某天新增同名条目也优先保留）
-USER_KEEP = {"models", ".venv", "basalt_config.json", "basalt_config.prev.json"}
 
 
 def platform_tag() -> str:

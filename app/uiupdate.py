@@ -18,7 +18,6 @@ from .util import (BACKUPS_DIR, DOWNLOADS_DIR, FROZEN, ROOT, STAGING_DIR, UI_STA
 UPDATE_ITEMS = ("ui", "app", "launcher.py", "version.json", "README.md", "LICENSE", "DISCLAIMER.md", "AICG3D-Basalt.bat")
 # exe 版：程序代码已打进 exe，只替换外置界面资源与版本信息
 UPDATE_ITEMS_FROZEN = ("ui", "version.json")
-BACKEND_ITEMS = ("app", "launcher.py")
 
 
 class UIUpdateManager:
@@ -171,7 +170,6 @@ class UIUpdateManager:
         def on_progress(done: int, total: int, speed: float):
             total_n = total or info.get("size") or 0
             pct = 2 + (done / total_n * 54 if total_n else 0)
-            want = apply_proxy(info["url"], proxy)
             job.advance(pct, f"{done / 1048576:.1f} MB" + (f" / {total_n / 1048576:.1f} MB" if total_n else "")
                         + f" · {speed / 1048576:.1f} MB/s")
 

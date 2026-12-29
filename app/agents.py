@@ -21,7 +21,6 @@ from .errors import LauncherError
 DSH_PROVIDER_API_KEY_ENV = "BASALT_API_KEY"
 DSH_PROVIDER_ID = "basalt"
 DSH_PROFILES = ("desktop", "web")
-LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 # 本机 Basalt 内核不校验 Key，但 DeepSeek Harness / WorkBuddy 的客户端会要求存在一个 Key，
 # 配对时统一写入这个固定值，保证 Agent 配对后即可直接调用。
 AGENT_PAIR_API_KEY = "123456"
@@ -86,7 +85,7 @@ def _load_yaml_doc(text: str):
     class _Loader(yaml.SafeLoader):
         pass
 
-    def _unknown(loader, tag_suffix, node):  # noqa: ANN001
+    def _unknown(_loader, tag_suffix, _node):  # noqa: ANN001
         raise LauncherError(f"配置文件包含自定义 YAML 标签（{tag_suffix}），无法自动修改，请手动配置", "YAML_TAG")
 
     _Loader.add_multi_constructor("!", _unknown)

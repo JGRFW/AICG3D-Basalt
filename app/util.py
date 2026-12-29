@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -245,7 +244,7 @@ def rmtree_force(path, attempts: int = 5, delay: float = 0.35) -> bool:
     if not p.exists():
         return True
 
-    def onerror(func, target, exc_info):
+    def onerror(func, target, _exc_info):
         try:
             os.chmod(target, stat.S_IWRITE)
             func(target)
@@ -330,21 +329,3 @@ def find_uv(configured: str = "") -> str | None:
         except Exception:
             continue
     return None
-
-
-class Throttle:
-    """简单的节流器：同一 key 在 interval 秒内只放行一次。"""
-
-    def __init__(self, interval: float = 0.15):
-        self.interval = interval
-        self._last = {}
-        self._lock = threading.Lock()
-
-    def ready(self, key: str = "default") -> bool:
-        now = time.time()
-        with self._lock:
-            last = self._last.get(key, 0.0)
-            if now - last >= self.interval:
-                self._last[key] = now
-                return True
-            return False

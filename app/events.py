@@ -43,11 +43,6 @@ class EventBus:
                 except Exception:
                     pass
 
-    @property
-    def subscriber_count(self) -> int:
-        with self._lock:
-            return len(self._subs)
-
 
 class Job:
     def __init__(self, kind: str, title: str, job_id: str = ""):
@@ -206,10 +201,6 @@ class JobManager:
 
         threading.Thread(target=runner, name=f"job-{job.id}", daemon=True).start()
         return job
-
-    # 给 Job 用：错误时把 traceback 收进 job 日志，便于排查
-    def _noop(self):
-        pass
 
 
 def _job_log_traceback(self: Job) -> None:

@@ -77,14 +77,6 @@ class WindowApi:
             pass
         return True
 
-    def open_external(self, url: str):
-        try:
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                webbrowser.open(url)
-        except Exception:
-            pass
-        return True
-
 
 def _run_pywebview(webview, url: str) -> str:
     api = WindowApi()

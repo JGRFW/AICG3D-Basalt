@@ -290,9 +290,6 @@ class App:
 
     # ------------------------------------------------------------ 模型选择与引擎启停
 
-    def scan_models(self) -> dict:
-        return self.kernel.scan_models()
-
     def select_model(self, name: str) -> dict:
         """记住下拉框所选模型（只记录选择，真正写入配置发生在启动/重启引擎时）。"""
         scan = self.kernel.select_model(name)
@@ -521,10 +518,6 @@ class App:
         url = info["console"]
         _open_url(url)
         return url
-
-    # 兼容旧调用名
-    def open_console(self) -> str:
-        return self.open_browser()
 
     def open_folder(self, target: str) -> str:
         mapping = {

@@ -6,7 +6,6 @@ import mimetypes
 import os
 import queue
 import threading
-import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -212,8 +211,6 @@ class LauncherHandler(BaseHTTPRequestHandler):
             elif path == "/api/model/context":
                 scan = app.select_context(str(body.get("name") or ""), body.get("max_context"))
                 self._json({"ok": True, "models": scan})
-            elif path == "/api/engine/open-console":
-                self._json({"ok": True, "url": app.open_console()})
             elif path == "/api/engine/open-browser":
                 self._json({"ok": True, "url": app.open_browser()})
             elif path == "/api/models/download":
