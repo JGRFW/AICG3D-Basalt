@@ -419,12 +419,11 @@
     }
   }
 
-  // 推理速度紧凑格式：42.5 / 150 / 3.07k / 12.3k
+  // 推理速度一律显示实际数值（整数，不带 k / 小数点）：42 / 150 / 3072 / 12300
   function fmtTps(v) {
     const n = Number(v);
     if (!isFinite(n) || n < 0) return '—';
-    if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 1 : 2).replace(/\.?0+$/, '') + 'k';
-    return n.toFixed(n >= 100 ? 0 : 1);
+    return String(Math.round(n));
   }
 
   // 仅更新运行时的解码 / 预填充速度（遥测每 2 秒刷新，不重建 Hero DOM）
