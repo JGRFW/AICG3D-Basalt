@@ -1,20 +1,26 @@
 """应用装配层：把设置、任务、内核、引擎、界面更新串起来，并对外提供状态快照。"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
+from pathlib import Path
 
+from . import agents as agents_mod
 from .engine import EngineManager
 from .errors import LauncherError
 from .events import EventBus, JobManager
-from .kernel import KernelManager
+from .kernel import KernelManager, _context_of_entry, api_alias_for
+from .modellib import ModelLibrary
+from .net import build_local_opener
 from .settings import Settings
 from .telemetry import Telemetry
 from .uiupdate import UIUpdateManager
-from .util import (DATA_DIR, LOGS_DIR, RUNTIME_FILE, ROOT, STAGING_DIR, current_launcher_info, ensure_dirs,
+from .util import (DATA_DIR, FROZEN, LOGS_DIR, RUNTIME_FILE, ROOT, STAGING_DIR, current_launcher_info, ensure_dirs,
                    read_json, rmtree_force, write_json)
 
 DETACHED_PROCESS = 0x00000008 if os.name == "nt" else 0
@@ -32,6 +38,9 @@ class App:
         self.engine = EngineManager(self.settings, self.kernel)
         self.telemetry = Telemetry()
         self.uiupdate = UIUpdateManager(self.settings)
+        self.modellib = ModelLibrary(self.settings, on_changed=self._model_library_changed)
+        self._agents_cache: tuple[float, dict] | None = None
+        self._api_probe: dict = {"key": None, "at": 0.0, "models": []}
         self.kernel_check: dict | None = None
         self.ui_check: dict | None = None
         self.started_at = time.time()
@@ -65,6 +74,10 @@ class App:
         except Exception:
             pass
 
+    def _model_library_changed(self) -> None:
+        """模型库下载完成等变化：刷新界面状态（模型列表、API 信息）。"""
+        self.publish_state()
+
     def write_runtime(self) -> None:
         if not self.port:
             return
@@ -90,8 +103,10 @@ class App:
         active = self.jobs.active()
         return {
             "app": {"name": info["name"], "version": info["version"], "pid": os.getpid(),
-                    "port": self.port, "started_at": self.started_at},
+                    "port": self.port, "started_at": self.started_at, "frozen": FROZEN},
             "engine": self.engine.snapshot(),
+            "api": self.api_info(),
+            "agents": self.agents_status(),
             "kernel": self.kernel.state(),
             "ui": self.uiupdate.current(),
             "models": self.kernel.scan_models(),
@@ -113,6 +128,155 @@ class App:
         self.ui_check = self.uiupdate.check_update()
         self.publish_state()
         return self.ui_check
+
+    # ------------------------------------------------------------ API 接入信息 / Agent 配对 / 模型库
+
+    def _served_models(self, port: int) -> list[dict]:
+        """探测引擎 /v1/models（短缓存），拿正在对外服务的真实模型 id 与上下文长度。"""
+        key = int(port)
+        now = time.time()
+        cache = self._api_probe
+        if cache.get("key") == key and now - float(cache.get("at") or 0) < 2.5:
+            return list(cache.get("models") or [])
+        models: list[dict] = []
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{key}/v1/models",
+                                         headers={"Accept": "application/json"})
+            with build_local_opener().open(req, timeout=0.8) as resp:
+                raw = resp.read(400000)
+            data = json.loads(raw.decode("utf-8", "replace"))
+            items = data.get("data") if isinstance(data, dict) else None
+            for it in items if isinstance(items, list) else []:
+                if not isinstance(it, dict) or not it.get("id"):
+                    continue
+                ctx = it.get("context_length")
+                if not ctx:
+                    meta = it.get("meta") if isinstance(it.get("meta"), dict) else {}
+                    ctx = meta.get("n_ctx") or meta.get("context_length")
+                try:
+                    ctx_i = int(ctx) if ctx else 0
+                except (TypeError, ValueError):
+                    ctx_i = 0
+                status = it.get("status")
+                models.append({"id": str(it["id"]), "context": ctx_i,
+                               "status": str(status.get("value") if isinstance(status, dict) else (status or ""))})
+        except Exception:  # noqa: BLE001
+            models = []
+        self._api_probe = {"key": key, "at": now, "models": models}
+        return list(models)
+
+    def _config_active(self) -> dict:
+        """配置文件中排第一位的模型条目（预加载模型）的显式字段。"""
+        path = self.settings.config_path
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+        models = cfg.get("models") if isinstance(cfg, dict) else None
+        if not isinstance(models, list) or not models or not isinstance(models[0], dict):
+            return {}
+        m = models[0]
+        model = str(m.get("model") or "")
+        mp = Path(model)
+        if model and not mp.is_absolute():
+            mp = path.parent / mp
+        try:
+            mp = mp.resolve()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"model": model, "path": mp, "alias": str(m.get("alias") or ""),
+                "context": _context_of_entry(m), "others": [x.get("alias") for x in models[1:] if isinstance(x, dict)]}
+
+    def api_info(self) -> dict:
+        """当前 Basalt OpenAI 兼容 API 的接入信息（地址、模型 ID、上下文长度），供界面展示与 Agent 配对。"""
+        eng = self.engine.snapshot()
+        state = str(eng.get("state") or "stopped")
+        port = int(eng.get("port") or 8080)
+        serving = state in ("starting", "loading", "running") or bool(eng.get("running"))
+        cfg = self._config_active()
+        scan: dict | None = None
+        model_id, context, source = "", None, ""
+        if serving:
+            served = self._served_models(port)
+            if served:
+                pick = next((m for m in served if cfg.get("alias") and m["id"] == cfg["alias"]), served[0])
+                model_id = pick["id"]
+                context = pick.get("context") or None
+                source = "probe"
+        if not model_id and cfg.get("path"):
+            if cfg.get("alias"):
+                model_id, source = cfg["alias"], "config"
+            else:
+                # 旧配置未写 alias：启动器下次启动该模型时会写入同样的 alias
+                model_id, source = api_alias_for(cfg["path"], cfg.get("others") or []), "config-derived"
+            context = cfg.get("context")
+        if not model_id:
+            try:
+                scan = self.kernel.scan_models()
+                sel = scan.get("selected") or ""
+                item = next((m for m in scan.get("models") or [] if m.get("name") == sel), None)
+                if item and item.get("path"):
+                    model_id, context, source = api_alias_for(Path(item["path"])), item.get("context"), "selected"
+            except Exception:  # noqa: BLE001
+                pass
+        if context is None:
+            try:
+                scan = scan or self.kernel.scan_models()
+                items = scan.get("models") or []
+                item = next((m for m in items if m.get("name") == (scan.get("active") or "")), None)
+                if item is None:
+                    item = next((m for m in items if m.get("name") == (scan.get("selected") or "")), None)
+                if item:
+                    context = item.get("context")
+            except Exception:  # noqa: BLE001
+                pass
+        base = f"http://127.0.0.1:{port}"
+        return {
+            "host": "127.0.0.1", "port": port, "base": base, "url": f"{base}/v1", "console": f"{base}/",
+            "model": model_id, "context": int(context) if context else None, "source": source,
+            "serving": serving, "ready": state == "running", "state": state,
+        }
+
+    def agents_status(self, force: bool = False) -> dict:
+        """DeepSeek Harness / WorkBuddy 的安装与配对状态（短缓存，避免每次快照都解析配置）。"""
+        now = time.time()
+        if not force and self._agents_cache and now - self._agents_cache[0] < 2.5:
+            return self._agents_cache[1]
+        try:
+            data = agents_mod.agents_status()
+        except Exception as exc:  # noqa: BLE001
+            data = {"error": str(exc)}
+        self._agents_cache = (now, data)
+        return data
+
+    def pair_agent(self, agent: str) -> dict:
+        """一键配对：把当前 API 地址与模型 ID 写入目标 Agent 的配置（自动备份，幂等）。"""
+        info = self.api_info()
+        if not info.get("model"):
+            raise LauncherError("尚未确定模型 ID：请先在引擎启动区选择模型（或启动引擎）后再配对", "NO_MODEL")
+        result = agents_mod.pair_agent(str(agent or ""), info["url"], info["model"], info.get("context"))
+        self._agents_cache = None
+        self.publish_state()
+        return {"result": result, "agents": self.agents_status(force=True), "api": info}
+
+    # ------------------------------------------------------------ 模型库
+
+    def model_library(self, refresh: bool = False) -> dict:
+        """官方 / 社区 Basalt 模型目录（含本地安装状态）。"""
+        return self.modellib.catalog(refresh=bool(refresh))
+
+    def start_model_download(self, entry_id: str) -> object:
+        self._ensure_no_job()
+        entry = self.modellib.find_entry(str(entry_id or ""))
+        if not entry:
+            raise LauncherError("模型条目不存在或目录已更新，请刷新模型库后重试", "NO_ENTRY")
+        title = f"下载模型：{entry.get('title') or entry.get('stem') or entry.get('repo')}"
+
+        def done(job):
+            self.publish_state()
+
+        return self.jobs.start("model_download", title, lambda job: self.modellib.start_download(job, entry),
+                               on_done=done, on_error=done)
 
     # ------------------------------------------------------------ 模型选择与引擎启停
 
@@ -274,11 +438,16 @@ class App:
                 self.server.server_close()
         except Exception:
             pass
-        script = ROOT / "launcher.py"
+        if FROZEN:
+            # 打包后的 exe：直接重启自身（sys.executable 即 AICG3D-Basalt.exe）
+            cmd = [sys.executable, "--restart", "--port", str(port or 0)]
+            cwd = str(ROOT)
+        else:
+            cmd = [sys.executable, str(ROOT / "launcher.py"), "--restart", "--port", str(port or 0)]
+            cwd = str(ROOT)
         try:
             subprocess.Popen(
-                [sys.executable, str(script), "--restart", "--port", str(port or 0)],
-                cwd=str(ROOT), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 close_fds=True, creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
             )
         except Exception:
@@ -309,11 +478,21 @@ class App:
 
     # ------------------------------------------------------------ 其他动作
 
-    def open_console(self) -> str:
-        eng = self.engine.snapshot()
-        url = eng.get("url") or "http://127.0.0.1:8080"
+    def open_browser(self) -> str:
+        """显式打开系统默认浏览器访问 Basalt 网页控制台（对话界面）。引擎未运行时拒绝。"""
+        info = self.api_info()
+        state = info.get("state") or "stopped"
+        if state == "starting":
+            raise LauncherError("引擎正在启动，请稍候片刻再打开浏览器", "NOT_READY")
+        if not info.get("serving"):
+            raise LauncherError("引擎尚未启动，请先启动引擎再打开浏览器", "NOT_RUNNING")
+        url = info["console"]
         _open_url(url)
         return url
+
+    # 兼容旧调用名
+    def open_console(self) -> str:
+        return self.open_browser()
 
     def open_folder(self, target: str) -> str:
         mapping = {

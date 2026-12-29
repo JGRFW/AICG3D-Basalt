@@ -1,11 +1,12 @@
 # AICG3D-Basalt
 
-**Basalt 本地大模型推理引擎的图形启动控制台** —— 清爽、前卫、有科技感。一键启停引擎、实时查看加载进度与显卡/显存/内存/功耗占用、按模型能力选择上下文长度，并在同一个**更新中心**里分别更新内核与界面。
+**Basalt 本地大模型推理引擎的图形启动控制台** —— 清爽、前卫、有科技感。一键启停引擎、实时查看加载进度与显卡/显存/内存/功耗占用、按模型能力选择上下文长度，顶部还提供 **模型库**（官方 / 社区模型下载）、**API 接入地址**（一键复制给其它智能体）、**Agent 一键配对**（DeepSeek Harness / WorkBuddy）与「打开浏览器」入口，并在同一个**更新中心**里分别更新内核与界面。
 
 - 内核更新：跟随上游 [jesdga95/basalt](https://github.com/jesdga95/basalt) 的作者发布，下载官方 zip 直接替换当前内核；
 - 界面更新：跟随本项目的开源仓库 [JGRFW/AICG3D-Basalt](https://github.com/JGRFW/AICG3D-Basalt)，检查并更新启动器自身。
+- 发布版为单文件 **`AICG3D-Basalt.exe`**，双击即用，不再弹出 CMD 窗口，也不会自动拉起浏览器或弹窗。
 
-> 仅使用 Python 3.10+ 标准库（可选 `pywebview` 获得无边框原生窗口），界面为原生 HTML/CSS/JS，无需 Node 构建，无需安装任何 Python 第三方依赖。
+> 源码版仅使用 Python 3.10+ 标准库（可选 `pywebview` 获得无边框原生窗口），界面为原生 HTML/CSS/JS，无需 Node 构建；发布版 exe 已内置 Python 运行时、窗口组件与 PyYAML，无需安装任何依赖。
 
 > ⚠️ 使用前请阅读 [声明与免责（DISCLAIMER.md）](DISCLAIMER.md)：本项目是 Basalt 的第三方启动控制台，与上游作者无隶属关系；模型权重与生成内容由使用者自行负责。
 
@@ -18,18 +19,23 @@
 | **引擎控制** | 启动 / 停止 / 重启 Basalt 服务，自动识别 `starting → loading → running`，**加载进度条实时显示 0% → 100%**（来自内核 `/health` 的 `percent`，未上报时显示不确定动画），实时健康检查，捕获 stdout/stderr 到日志面板 |
 | **模型与上下文** | 自动扫描 `models/` 目录中的 `.basalt` 模型（含子目录，自动忽略分卷包 `-02` 之后的卷）；下拉选择模型即可启动；**上下文长度按模型原生上限生成选项**（模型上限 512 只有 512，上限 1M 才有 1M 档位，超限会被拒绝） |
 | **工作监视** | GPU 利用率环形仪表、实时功耗（`功耗 / 上限`）、核心温度、显存 VRAM 分段条（引擎 / 其它）、内存 RAM 分段条、GPU 负载与功耗历史曲线、本机其它占用（显存 / 内存 / CPU），并可显示引擎进程树的内存与显存归属 |
+| **API 接入条** | 顶栏下方常驻显示 OpenAI 兼容接口地址（如 `http://127.0.0.1:8080/v1`）与对外模型 ID，一键复制给其它智能体；引擎运行中可点击「打开浏览器」显式打开 Basalt 网页控制台 |
+| **Agent 一键配对** | 点一下即可把当前 API 地址、模型 ID 与上下文长度写入 **DeepSeek Harness**（`~/.dsh/profiles/*/cordis.patch.yml`）与 **WorkBuddy**（`~/.workbuddy/models.json`），自动备份原配置、幂等、不触碰其它 provider 与自定义模型 |
+| **模型库（顶栏）** | 内置「官方 Basalt 模型」（Hugging Face 作者 `jesdga`）与「社区非官方模型」两个标签页，展示量化规格、分卷、大小、热度与本地安装/可更新状态；支持搜索、分卷整包下载、进度/取消/断点续下、下载完成自动识别为已安装。默认走国内镜像 `hf-mirror.com`（可在设置中关闭） |
 | **更新中心（同一框两行）** | **Basalt 内核**更新与**启动器界面**更新位于同一张卡片内，各自独立检查、独立更新：内核更新下载官方 zip 并直接替换当前内核（保留模型、配置、虚拟环境，自动 `uv sync`，支持回滚）；界面更新用 zip 替换 `ui/`、`app/`、`launcher.py` 等程序文件（保留 `data/`、`kernel/`、`models/`） |
 | **系统诊断** | 调用 `basalt.exe doctor --json`，逐项展示 GPU、驱动与 CUDA、cuBLAS、内存、Python 环境、配置文件状态；异常项给出修复入口 |
-| **配置向导** | 首次使用可依据所选模型自动生成 `kernel/basalt_config.json`，并把所选上下文长度写入该模型条目的 `max-context` |
-| **零残留** | 只监听 `127.0.0.1` 随机端口，单实例接管，退出即清理；所有用户数据集中在 `data/` |
+| **配置向导** | 首次使用可依据所选模型自动生成 `kernel/basalt_config.json`，并把所选上下文长度与稳定的 API 模型 ID（`alias`）写入该模型条目 |
+| **无自动弹窗** | 运行期间只使用内置 WebView 无边框窗口，不再自动打开系统浏览器或弹出网页；所有外部浏览器/外链只在用户主动点击时打开 |
+| **零残留** | 本地服务只监听 `127.0.0.1` 随机端口，单实例接管，退出即清理；所有用户数据集中在 `data/` |
 
 ---
 
 ## 系统要求
 
 - **Windows 10 / 11 x64**（Basalt 官方仅提供 `windows-x64` 发行包）
-- **Python 3.10+**（启动器自身；若系统已安装 `uv`，内核的 `.venv` 由 `uv` 管理）
-- **WebView2 Runtime**（Win11 自带；Win10 通常随 Edge 已安装）或 Chrome / Edge 任一——用于显示界面
+- **WebView2 Runtime**（Win11 自带；Win10 通常随 Edge 已安装）——发布版 exe 的唯一界面运行依赖
+- **发布版 exe**：无需安装 Python / Node / PyYAML 等任何依赖（已全部内置）
+- **源码版**：Python 3.10+，若需原生窗口则 `pip install pywebview`（Agent 配对写 YAML 需 `pip install pyyaml`），若打包 exe 还需 `pyinstaller pythonnet pillow`
 - 已安装 [`uv`](https://docs.astral.sh/uv/)（推荐，用于内核依赖环境）。未安装时启动器仍可运行，但内核更新后需手动同步依赖或填写 `uv.exe` 路径
 - NVIDIA 显卡与驱动（Basalt 推理所需，可先点「诊断」自检；工作监视面板依赖 `nvidia-smi`，缺失时自动降级为仅显示内存/CPU）
 
@@ -37,24 +43,25 @@
 
 ## 快速开始
 
-### 方式 A：使用完整发行目录（已内置内核）
+### 方式 A：直接运行 EXE（推荐）
+
+1. 把 `dist\AICG3D-Basalt.exe` 放到你的 Basalt 控制台目录（与 `kernel\`、`models\` 同级；目录为空也可以，程序会自动创建 `data\`）。
+2. 把 `.basalt` 模型放进该目录的 `models\`（也可以在界面顶部「模型库」里直接下载官方/社区模型）。
+3. **双击 `AICG3D-Basalt.exe`**：只出现无边框控制台窗口，不再弹出 CMD 黑框，也不会自动打开浏览器。首次没有内核时点「安装内核」，启动器会自动从 `jesdga95/basalt` 下载并部署。
+4. 窗口打开后：
+   - 「**启动配置**」会自动列出扫描到的模型，在下拉框中选择模型；
+   - 「**上下文长度**」下拉框只显示该模型支持的档位，最高档标注「上限」；
+   - 点击「**启动引擎**」：进度条从 0% 走到 100%，右侧「工作监视」实时显示 GPU 利用率、功耗、温度、显存与内存占用；
+   - 就绪后顶部 API 接入条会显示 `http://127.0.0.1:<端口>/v1` 与模型 ID，可复制给其它智能体；点击「**打开浏览器**」进入 Basalt 网页控制台对话。
+
+### 方式 B：使用完整源码目录（Python 启动）
 
 1. 解压完整目录（含 `launcher.py`、`ui/`、`app/`、`kernel/`）到任意位置，例如 `D:\AICG3D-Basalt\`
 2. 把 `.basalt` 模型文件放入 `models/` 目录（**不是** `kernel/models/`；模型体积大，不随仓库分发）
-3. 双击 **`AICG3D-Basalt.bat`**，或在该目录执行：
+3. 双击 `AICG3D-Basalt.bat`，或在该目录执行 `python launcher.py`（源码方式仍会显示命令行窗口）
+4. 后续操作同方式 A。
 
-   ```bat
-   python launcher.py
-   ```
-
-4. 窗口打开后：
-   - 左上角「**启动配置**」会自动列出扫描到的模型，在下拉框中选择模型；
-   - 「**上下文长度**」下拉框只显示该模型支持的档位，最高档标注「上限」；
-   - 需要时点击「**诊断**」确认显卡 / 驱动 / 内存 / Python 环境就绪；
-   - 点击「**启动引擎**」：进度条从 0% 走到 100%，右侧「工作监视」实时显示 GPU 利用率、功耗、温度、显存与内存占用；
-   - 就绪后点击「**打开控制台**」进入 Basalt 自带 Web 控制台。
-
-### 方式 B：从开源仓库克隆（不含内核与模型）
+### 方式 C：从开源仓库克隆（不含内核与模型）
 
 ```bat
 git clone https://github.com/JGRFW/AICG3D-Basalt.git
@@ -68,8 +75,8 @@ python launcher.py
 
 | 参数 | 作用 |
 | --- | --- |
-| （无） | 自动选择窗口模式：pywebview 无边框原生窗口 → Edge/Chrome 应用窗口 → 默认浏览器 |
-| `--browser` | 强制使用默认浏览器显示界面（适合服务器 / 远程桌面 / 排查问题） |
+| （无） | 仅使用内置 pywebview（WebView2）无边框原生窗口；启动失败时弹出系统消息框提示，不会静默回退到浏览器 |
+| `--browser` | 显式用系统默认浏览器显示界面（仅调试用） |
 | `--port 8765` | 指定本地界面服务端口（默认随机空闲端口） |
 | `--restart` | 内部参数：界面更新或点击「重启启动器」后由程序自行调用 |
 
@@ -77,15 +84,18 @@ python launcher.py
 
 ## 界面导览
 
-界面采用「上二下一」栅格：第一行左侧为引擎卡片、右侧为工作监视卡片（等高），第二行为占满整宽的更新中心，其下为三列系统检查，最后为运行日志。
+界面采用「上二下一」栅格：顶部是品牌与快捷导航，其下为常驻 API 接入条；第一行左侧为引擎卡片、右侧为工作监视卡片（等高），第二行为占满整宽的更新中心，其下为三列系统检查，最后为运行日志。
 
-- **顶部**：品牌标识、当前界面版本 `启动器 v1.0.0`、内核版本 `内核 v0.12.0`、设置（齿轮）
+- **顶部**：品牌标识、**模型库**、**Agent 配对**（带已配对数量徽标）、当前界面版本 `启动器 v1.1.0`、内核版本 `内核 v0.12.0`、设置（齿轮）
+- **API 接入条**（顶栏下方常驻）：闪电图标 +「API 接入地址」+ OpenAI 兼容地址（`http://127.0.0.1:<端口>/v1`）与「复制地址」；「模型 ID」+ 模型名（稳定 alias）与复制按钮 + 上下文长度标签；右侧服务状态（服务就绪 / 加载模型中 / 启动中 / 引擎未启动 / 引擎异常）与「打开浏览器」按钮（引擎运行中可用）
+- **模型库弹窗**（顶栏「模型库」）：两个标签页「官方 Basalt 模型」与「社区非官方模型」；右上角显示当前使用的是 `hf-mirror.com 镜像` 还是 `huggingface.co`，带搜索框、刷新目录与打开模型目录按钮；每行展示名称、官方/社区徽标、已安装/有更新/已下载 n/N 状态、规格、仓库、文件、协议、下载量、更新时间、大小与热度排名，操作按钮为「页面」与「下载 / 继续下载 / 更新 / 已安装」；下载任务在任务弹窗中展示进度并支持取消，完成后返回模型库并自动识别为已安装
+- **Agent 配对菜单**（顶栏「Agent 配对」）：显示 DeepSeek Harness 与 WorkBuddy 的安装/配对状态、当前指向的地址与模型 ID，各自有「一键配对 / 重新配对」按钮；菜单底部说明会先自动备份原配置、不改动其它设置、配对后重启对应客户端生效
 - **01 ENGINE · 引擎状态**
   - 六边形能量核心随引擎状态变化（已停止 / 启动中 / 加载中 / 运行中 / 异常）
   - **加载进度条**：待机 0% → 启动中（不确定动画）→ 加载中显示实时百分比与已用时 → 运行中 100%（完成态）；加载过程中模型与上下文选择被锁定，停止按钮旁显示进度提示
   - **启动配置框**：模型下拉（显示模型名与体积）+ 上下文长度下拉（选项按模型上限生成，最高档标注「上限」），右上角为模型数量、重新扫描与打开模型目录
   - 提示行随状态变化：未启动时「启动引擎时将加载 … · 上下文 …」；运行中「当前运行：… · 上下文 …」；若所选配置与正在运行的配置不同，提示点击「重启」切换
-  - 操作按钮：启动引擎 / 停止引擎 / 重启 / 打开控制台 / 诊断
+  - 操作按钮：未运行时为「启动引擎 / 诊断」，运行中为「打开浏览器 / 停止引擎 / 重启」等
 - **02 MONITOR · 工作监视**（每 2 秒刷新）
   - GPU 利用率环形仪表（≥90% 变热色）
   - 2×2 信息块：功耗（含上限）、核心温度、CPU·本机（整机处理器负载）、引擎内存（引擎所有子进程工作集之和 + 进程名）
@@ -98,9 +108,49 @@ python launcher.py
   - 卡片右上角为「上次检查」时间与「全部检查」
 - **04 SYSTEM · 运行环境**：显卡、驱动 / CUDA、cuBLAS、内存、Python 环境、配置文件六项，三列排布
 - **05 LOGS · 运行日志**：引擎与启动器实时日志流，支持自动滚动 / 复制 / 清空
-- **设置抽屉**：界面仓库、内核仓库、GitHub 加速前缀、GitHub Token、自动检查更新、内核目录、模型目录、配置文件路径、`uv.exe` 路径；底部为常用外链快捷入口
+- **设置抽屉**：界面仓库、内核仓库、GitHub 加速前缀、GitHub Token、自动检查更新、内核目录、模型目录、配置文件路径、`uv.exe` 路径、**模型库镜像开关（`hf_mirror`）**；底部为常用外链快捷入口
 
 > 启动时若开启「自动检查更新」，会静默检查两个通道并在有更新时点亮徽标。
+
+---
+
+## API 地址、打开浏览器与 Agent 一键配对
+
+### API 接入地址与模型 ID
+
+- 地址取自当前 Basalt 配置/运行实例的 `server.port`，格式为 `http://127.0.0.1:<端口>/v1`（OpenAI 兼容），例如 `http://127.0.0.1:8080/v1`；上下方显示 `http://127.0.0.1:<端口>/` 为网页控制台。
+- 写配置时启动器会给所选模型条目补上稳定的 API 模型 ID（`alias = 文件名去掉 .basalt 后的规范化名称`，如 `Qwen4-35B-A3B-Uncensored-NVFP4`，冲突时加 `-2`），因此无论引擎是否已启动，界面都能给出一致的模型 ID。
+- 引擎运行中，启动器会优先探测 `GET /v1/models` 获取内核实际对外提供的模型 ID 与上下文长度；未启动时按「配置 alias → 由配置模型名派生 → 当前所选模型」依次回退。
+- 复制按钮使用系统剪贴板 API；在 WebView 内不可用时自动降级为兼容复制方式。
+
+### 「打开浏览器」按钮
+
+- 仅在用户主动点击「打开浏览器」时，才会调用系统默认浏览器打开 Basalt 网页控制台。
+- 引擎未启动时按钮禁用并提示；启动中会提示稍候；运行中点击后在浏览器中直接进入对话界面。
+- 程序启动、刷新与监控过程**不会**自动打开任何浏览器窗口或网页。
+
+### Agent 一键配对
+
+| Agent | 写入文件 | 写入内容 | 说明 |
+| --- | --- | --- | --- |
+| **DeepSeek Harness** | `~/.dsh/profiles/{desktop,web}/cordis.patch.yml` | `llm-pi-ai` 节点中 basalt provider 的 `baseURL`、`models[0]`（`id` / `name` / `contextWindow` / 保留原有 `maxOutputTokens`、`input`、`reasoningEfforts`）与 `agent-default-model` 的 `provider` / `model` | 保留文件顶部注释、其它 provider（如 `strata`）与其它插件节点；缺少 `BASALT_API_KEY` 时在 `~/.dsh/.env` 追加占位值（Basalt 本机不校验 Key） |
+| **WorkBuddy** | `~/.workbuddy/models.json` | 标记 `_basaltConsoleManaged: true` 的自定义模型条目：`id`、`name`、`url`、`maxInputTokens`（取 `min(上下文, 524000)`）、`maxOutputTokens`、推理档位等 | 合并并替换旧的托管条目，保留非托管自定义模型；保留原有名称与字段风格 |
+
+- 每次写入前在同目录生成 `*.bak-YYYYMMDD-HHMMSS-mmm` 备份；重复配对结果一致（幂等）。
+- 可通过环境变量 `DSH_HOME`、`WORKBUDDY_HOME` 重定向配置目录（便于测试或多用户隔离）。
+- 配对完成后请重启对应客户端使配置生效。
+
+---
+
+## 模型库（官方 / 社区）
+
+- 数据源：Hugging Face API（默认镜像 `https://hf-mirror.com`，可在设置关闭 `hf_mirror` 改用 `https://huggingface.co`）。
+- **官方 Basalt 模型**：作者 `jesdga` 名下的仓库中包含 `.basalt` 文件的模型；**社区非官方模型**：Hugging Face 搜索 `basalt` 且包含 `.basalt` 文件的第三方仓库（排除官方作者，按下载量降序最多 60 条并标注社区热度排名）。
+- 分卷文件（`NAME-01.basalt`、`NAME-02.basalt` …）自动合并为一条模型记录并累加大小。
+- 本地状态：读取 `models_dir` 下的实际文件名与大小，显示「已安装 / 有更新 / 已下载 n/N / 未安装」；下载时已存在且大小一致的分卷自动跳过（断点续下）。
+- 下载：直接写入 `models/` 目录（保持仓库内相对路径），流式进度 + 速度 + 任务弹窗，可取消；取消会清理 `.part` 临时文件且不影响已下载好的分卷。
+- 目录缓存：内存 + `data/model_catalog.json` 缓存 10 分钟，界面刷新按钮可强制联网刷新；网络失败时回退到旧缓存并提示。
+- 下载完成后返回模型库（显示已安装），回到首页在「启动配置」中选择该模型并启动引擎即可。
 
 ---
 
@@ -236,8 +286,8 @@ git push origin main --tags
 
 ```
 AICG3D-Basalt/
-├─ ui/                    前端界面（index.html、css/、js/、favicon.svg）
-├─ app/                   后端（标准库 HTTP 服务、内核管理、界面更新、引擎管理、遥测…）
+├─ ui/                    前端界面（index.html、css/、js/、favicon.svg、icon.ico）
+├─ app/                   后端（标准库 HTTP 服务、内核管理、界面更新、引擎管理、遥测、模型库、Agent 配对…）
 ├─ launcher.py            入口
 ├─ version.json           版本与默认仓库信息
 ├─ README.md
@@ -245,6 +295,8 @@ AICG3D-Basalt/
 ├─ DISCLAIMER.md
 └─ AICG3D-Basalt.bat
 ```
+
+> exe 模式下的界面更新只替换 `ui/` 与 `version.json`（外置到 exe 同目录，缺失时使用 exe 内置资源），因此需要重启启动器生效；Python 源码模式仍按上述完整条目更新。
 
 ---
 
@@ -261,6 +313,7 @@ AICG3D-Basalt/
 | `models_dir` | `models` | 模型目录（相对启动器根目录或绝对路径），自动扫描其中 `.basalt` |
 | `config_path` | `kernel/basalt_config.json` | Basalt 配置文件路径 |
 | `uv_path` | 空 | `uv.exe` 路径；留空则按 PATH → `%USERPROFILE%\.local\bin\uv.exe` → `.cargo\bin` → `%LOCALAPPDATA%\Programs\uv` 等顺序自动探测 |
+| `hf_mirror` | `true` | 模型库优先使用国内镜像 `https://hf-mirror.com` 拉取目录与下载；关闭后改用 `https://huggingface.co` |
 
 ---
 
@@ -268,25 +321,30 @@ AICG3D-Basalt/
 
 ```
 AICG3D-Basalt/
-├─ launcher.py              启动入口（单实例、端口、窗口模式）
-├─ AICG3D-Basalt.bat        Windows 双击启动脚本
+├─ launcher.py              启动入口（单实例、端口、窗口模式；支持 PyInstaller frozen 模式）
+├─ AICG3D-Basalt.bat        Windows 源码版双击启动脚本
 ├─ version.json             启动器版本与默认仓库
-├─ app/                     后端（仅标准库）
-│  ├─ app.py                应用装配、状态快照、遥测采样、更新调度、重启
+├─ app/                     后端（仅标准库；exe 内置）
+│  ├─ app.py                应用装配、状态快照、API 接入信息、遥测采样、更新调度、重启
 │  ├─ server.py             本地 HTTP 服务 + SSE 事件流 + 静态资源
-│  ├─ kernel.py             模型扫描与上下文上限、内核安装/更新/回滚、uv 依赖同步、诊断
+│  ├─ kernel.py             模型扫描与上下文上限、API alias、内核安装/更新/回滚、uv 依赖同步、诊断
 │  ├─ engine.py             引擎进程生命周期、健康检查与加载进度、日志采集
 │  ├─ telemetry.py          GPU / 显存 / 内存 / CPU / 进程树遥测
-│  ├─ uiupdate.py           界面自更新（Release / 分支两种模式）
+│  ├─ modellib.py           模型库：Hugging Face 官方/社区目录、安装检测、分卷整包下载
+│  ├─ agents.py             Agent 一键配对：DeepSeek Harness / WorkBuddy 配置写入与备份
+│  ├─ uiupdate.py           界面自更新（Release / 分支两种模式；frozen 模式只更新外置 ui 与 version.json）
 │  ├─ settings.py           设置读写
 │  ├─ events.py             任务与事件总线（进度、日志、取消）
 │  ├─ net.py                下载、代理、SHA-256
-│  ├─ window.py             pywebview 无边框窗口 / 应用窗口 / 浏览器
-│  └─ util.py               路径、原子写、pid、版本比较、工具函数
-├─ ui/                      前端（原生 HTML/CSS/JS，零依赖）
+│  ├─ window.py             pywebview 无边框窗口（不自动回退浏览器）+ 原生消息框
+│  └─ util.py               路径（含 frozen 兼容）、原子写、pid、版本比较、工具函数
+├─ ui/                      前端（原生 HTML/CSS/JS，零依赖；含 icon.ico）
 ├─ models/                  （不入库）模型权重目录 *.basalt，由启动器自动扫描
 ├─ tools/
-│  └─ pack_ui_release.py    打包界面更新包
+│  ├─ pack_ui_release.py    打包界面更新包
+│  ├─ build_exe.py          用 PyInstaller 打包单文件 dist/AICG3D-Basalt.exe
+│  └─ make_icon.py          用 Pillow 生成 ui/icon.ico
+├─ dist/                    （不入库）AICG3D-Basalt.exe / 界面更新 zip 等发布产物
 ├─ .github/workflows/       CI 与 tag 自动发版
 ├─ kernel/                  （运行时生成，不入库）Basalt 发行包 + .venv + basalt_config.json
 └─ data/                    （运行时生成，不入库）
@@ -294,6 +352,7 @@ AICG3D-Basalt/
    ├─ kernel_state.json     内核版本、备份、回滚记录
    ├─ ui_state.json         界面版本、更新来源、提交 SHA
    ├─ model_state.json      所选模型与各模型的上下文长度
+   ├─ model_catalog.json    模型库目录缓存（10 分钟）
    ├─ runtime.json          当前实例 PID / 端口 / 引擎 PID
    ├─ logs/launcher.log
    ├─ backups/              kernel-<版本>/ 与 ui-<版本>-<时间戳>/
@@ -307,17 +366,23 @@ AICG3D-Basalt/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/state` | 完整状态快照：引擎、内核、模型列表（含 `max_context` / `context` / `active_context`）、诊断、更新状态 |
+| GET | `/api/state` | 完整状态快照：引擎、内核、模型列表（含 `max_context` / `context` / `active_context`）、`api` 接入信息、`agents` 配对状态、设置、诊断、更新状态 |
 | GET | `/api/telemetry` | 一次资源占用采样：`gpu`、`engine`、`system`、`others` |
 | GET | `/api/models` | 重新扫描模型目录 |
+| GET | `/api/models/library` | 模型库目录（含本地安装状态）；`?refresh=1` 强制联网刷新 |
+| POST | `/api/models/download` | `{entry}` 启动模型下载任务（后台任务，可取消、断点续下） |
+| GET | `/api/agents/status` | DeepSeek Harness / WorkBuddy 安装与配对状态 |
+| POST | `/api/agents/pair` | `{agent}` 一键配对（`deepseek-harness` 或 `workbuddy`） |
 | POST | `/api/model/select` | `{name}` 选择模型（写入 `data/model_state.json`） |
 | POST | `/api/model/context` | `{name, max_context}` 设置模型上下文长度，超过模型上限返回 `BAD_CONTEXT` |
-| POST | `/api/engine/start` | `{model?, max_context?}` 写配置并启动引擎 |
+| POST | `/api/engine/start` | `{model?, max_context?}` 写配置（自动补 `alias`）并启动引擎 |
 | POST | `/api/engine/restart` | `{model?, max_context?}` 重启引擎并切换配置 |
 | POST | `/api/engine/stop` | 停止引擎 |
+| POST | `/api/engine/open-browser` | 显式用系统默认浏览器打开网页控制台（引擎未启动返回 `NOT_RUNNING`，启动中返回 `NOT_READY`） |
 | GET | `/api/events` | SSE：`state`、`job`、`log` |
 | POST | `/api/kernel/check-update` `/api/kernel/update` `/api/kernel/rollback` | 内核更新通道 |
 | POST | `/api/ui/check-update` `/api/ui/update` | 界面更新通道 |
+| POST | `/api/open-url` | 打开白名单内的外链（GitHub / Hugging Face / hf-mirror / 当前模型库源等） |
 
 ---
 
@@ -353,11 +418,29 @@ A：检测到端口上已有非本启动器拉起的 Basalt 服务，启动器�
 **Q：更新到一半失败 / 更新后想退回？**
 A：任何替换失败都会自动还原。已完成的更新可在对应卡片点「回滚到 vX」（内核），界面备份位于 `data/backups/ui-*`。
 
-**Q：双击 bat 没反应 / 报找不到 Python？**
-A：`AICG3D-Basalt.bat` 依次尝试 `py -3` 与 `python`，版本需 ≥ 3.10。失败时保留窗口并提示；详细错误写入 `data/logs/launcher.log`。可直连运行 `python launcher.py --browser` 查看输出。
+**Q：软件启动时还会自动打开浏览器或弹出网页吗？**
+A：不会。启动器只创建内置 WebView 无边框窗口；只有在界面里主动点击「打开浏览器」/ 模型库「页面」/ 设置里的外链时才会调用系统默认浏览器。源码版 `--browser` 仅作为显式调试参数保留。
 
-**Q：没有 WebView2 或不想用原生窗口？**
-A：`python launcher.py --browser` 用默认浏览器打开；或安装 `pip install pywebview` 获得无边框原生窗口。
+**Q：为什么双击 `AICG3D-Basalt.bat` 仍会弹出 CMD 窗口？**
+A：BAT 只是源码启动脚本，会保留命令行窗口。日常使用请直接双击发布版 **`dist\AICG3D-Basalt.exe`**（单文件、无控制台窗口、无需安装 Python）。`AICG3D-Basalt.bat` 与 `python launcher.py` 仅用于开发调试或没有 exe 的环境。
+
+**Q：模型库下载的模型放在哪里？下载中断了怎么办？**
+A：直接放在 `models_dir`（默认 `models/`）。下载任务在后台任务弹窗中可随时取消，取消只清理当前分卷的 `.part` 临时文件；已下载好的分卷会保留，再次点击「继续下载」会跳过大小一致的已存在分卷，只补缺失部分。完成后回到首页在「启动配置」中选择该模型即可。
+
+**Q：模型库显示「刷新失败」或一直加载？**
+A：模型库依赖 Hugging Face / `hf-mirror.com` 网络。默认开启国内镜像（设置 → 模型库 → 优先使用国内镜像）；若镜像不可用可关闭开关重试，或检查代理设置。联网失败时会回退显示上次缓存并标注错误原因。
+
+**Q：点「一键配对」之后 Agent 没有生效？**
+A：配对会立即写入配置文件并生成 `.bak-*` 备份，但 DeepSeek Harness 和 WorkBuddy 只在启动时读取配置，请重启对应客户端；另外请确认当前已选择模型（或已启动引擎）以确定模型 ID 与上下文长度。DeepSeek Harness 需要 `~/.dsh/profiles/{desktop,web}` 存在，WorkBuddy 需要 `~/.workbuddy` 目录存在。若列表里显示「未检测到」，说明本机没有该客户端的配置目录。
+
+**Q：API 地址不是我以为的 8081？**
+A：界面显示的 `http://127.0.0.1:<端口>/v1` 来自当前 `kernel/basalt_config.json` 的 `server.port`（或正在运行实例的实际端口），Basalt 默认是 `8080`。如需改端口，修改配置文件中的 `server.port` 后重启引擎，界面地址与 Agent 一键配对会自动跟随实际端口。
+
+**Q：双击 bat 没反应 / 报找不到 Python？**
+A：`AICG3D-Basalt.bat` 依次尝试 `py -3` 与 `python`，版本需 ≥ 3.10。失败时保留窗口并提示；详细错误写入 `data/logs/launcher.log`。推荐直接使用 `AICG3D-Basalt.exe`；源码调试可运行 `python launcher.py --browser` 查看输出。
+
+**Q：没有 WebView2 或 exe 窗口打不开？**
+A：发布版 exe 仅使用 WebView2 内置窗口，缺失 WebView2 Runtime 时会弹出系统消息框说明原因（不会静默打开浏览器）。安装 Microsoft Edge WebView2 Runtime（Win11 自带）即可；源码调试可用 `python launcher.py --browser` 临时用浏览器查看界面。
 
 ---
 
@@ -368,20 +451,25 @@ A：`python launcher.py --browser` 用默认浏览器打开；或安装 `pip ins
 - 解压实现 zip-slip 防护：拒绝绝对路径、盘符与 `..` 穿越。
 - 所有 JSON 状态文件原子写入（临时文件 + 替换）；替换操作用目录级备份，失败自动回滚。
 - `github_token` 仅存于本机 `data/settings.json`，`/api/state` 对其脱敏只返回 `has_token`。
-- 外链打开仅允许 `github.com`、`huggingface.co`、`basaltllm.com`、`docs.astral.sh`、`python.org`、`discord.gg` 等白名单域。
+- 外链打开仅允许 `github.com`、`huggingface.co`、`hf-mirror.com`、当前模型库源、`basaltllm.com`、`docs.astral.sh`、`python.org`、`discord.gg` 等白名单域。
+- Agent 配对只修改目标客户端配置中 basalt 专属的托管条目/节点，写入前自动备份；不读取也不上传任何密钥内容（仅检查 `BASALT_API_KEY` 是否存在）。
 
 ---
 
 ## 开发与调试
 
 ```bat
-python launcher.py --browser --port 8765     :: 浏览器模式，固定端口
+python launcher.py --browser --port 8765     :: 浏览器模式调试，固定端口
 python -m compileall -q app launcher.py tools
 node --check ui/js/app.js
 python tools/pack_ui_release.py              :: 本地打界面更新包到 dist/
+python tools/build_exe.py                    :: 打包单文件 dist/AICG3D-Basalt.exe（需 pyinstaller pywebview pythonnet pyyaml pillow）
+python tools/make_icon.py                    :: 重新生成 ui/icon.ico
 ```
 
-前端与后端通过 `/api/*` JSON 与 `/api/events`（SSE）通信，事件类型：`state`、`job`、`log`。全部代码无外部依赖，便于审计与二次开发。
+- 打包 exe：`build_exe.py` 使用 `--onefile --windowed`，内置 `ui/` 与 `version.json`（外置同目录文件可覆盖），`dist/AICG3D-Basalt.exe` 约 13 MB，同时输出 `.sha256`。修改 `app/`、`ui/`、`launcher.py` 后需重新执行。
+- frozen 兼容：`app/util.py` 中 `FROZEN = getattr(sys, "frozen", False)`，运行时 `ROOT` 为 exe 所在目录（`data/`、外置 `ui/`、`kernel/`、`models/` 都在这里），只读内置资源位于 `sys._MEIPASS`。
+- 前端与后端通过 `/api/*` JSON 与 `/api/events`（SSE）通信，事件类型：`state`、`job`、`log`。全部代码无外部依赖，便于审计与二次开发。
 
 ---
 

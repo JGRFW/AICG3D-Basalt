@@ -162,7 +162,7 @@ class JobManager:
             if self.active() is not None:
                 raise RuntimeError("已有任务正在运行，请等待完成")
             job = Job(kind, title)
-            job.cancelable = kind in ("kernel_update", "ui_update")
+            job.cancelable = kind in ("kernel_update", "ui_update", "model_download")
             self._jobs[job.id] = job
             self._order.append(job.id)
             if len(self._order) > 20:

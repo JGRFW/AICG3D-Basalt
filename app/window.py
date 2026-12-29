@@ -1,13 +1,15 @@
-"""窗口承载：优先 pywebview 无边框原生窗口（WebView2），其次 Edge/Chrome 应用模式，最后默认浏览器。"""
+"""窗口承载：只使用 pywebview 无边框原生窗口（WebView2），不再自动拉起系统浏览器或浏览器弹窗。
+
+只有显式传入 prefer="browser"（launcher.py --browser）时才会用系统默认浏览器打开；
+界面内“打开浏览器”按钮是通过独立接口显式触发的，不属于自动行为。
+"""
 from __future__ import annotations
 
 import logging
 import os
-import subprocess
 import sys
 import time
 import webbrowser
-from pathlib import Path
 
 from .util import DATA_DIR
 
@@ -23,16 +25,35 @@ class WindowOpenError(Exception):
     pass
 
 
+def message_box(text: str, title: str = WINDOW_TITLE, *, error: bool = False) -> None:
+    """原生消息框（无控制台窗口时也能把错误告知用户）。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            flags = (0x10 if error else 0x40) | 0x40000  # MB_ICONERROR / MB_ICONINFORMATION | MB_TOPMOST
+            ctypes.windll.user32.MessageBoxW(None, str(text), str(title), flags)
+            return
+        except Exception:
+            pass
+    try:
+        print(f"[{title}] {text}", file=sys.stderr)
+    except Exception:
+        pass
+
+
 class WindowApi:
     """暴露给前端的窗口控制（pywebview js_api）。"""
 
     def __init__(self):
-        self.window = None
+        # 注意：不要用公开属性保存窗口对象——pywebview 会把 js_api 的所有公开属性
+        # 递归暴露给前端，遍历 WinForms 窗口对象会导致大量 COM 跨线程报错甚至卡死。
+        self._win = None
         self._max = False
 
     def win_minimize(self):
         try:
-            self.window.minimize()
+            self._win.minimize()
         except Exception:
             pass
         return True
@@ -40,10 +61,10 @@ class WindowApi:
     def win_maximize(self):
         try:
             if self._max:
-                self.window.restore()
+                self._win.restore()
                 self._max = False
             else:
-                self.window.maximize()
+                self._win.maximize()
                 self._max = True
         except Exception:
             pass
@@ -51,7 +72,7 @@ class WindowApi:
 
     def win_close(self):
         try:
-            self.window.destroy()
+            self._win.destroy()
         except Exception:
             pass
         return True
@@ -74,7 +95,7 @@ def _run_pywebview(webview, url: str) -> str:
         )
     except Exception as exc:  # noqa: BLE001
         raise WindowOpenError(f"create_window: {exc}") from exc
-    api.window = window
+    api._win = window
     try:
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(DATA_DIR / "webview"))
         return "pywebview"
@@ -82,74 +103,33 @@ def _run_pywebview(webview, url: str) -> str:
         raise WindowOpenError(f"webview.start: {exc}") from exc
 
 
-def _find_app_browser() -> str | None:
-    if os.name != "nt":
-        return None
-    env = os.environ
-    roots = [
-        Path(env.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")),
-        Path(env.get("PROGRAMFILES", "C:/Program Files")),
-        Path(env.get("LOCALAPPDATA", "")),
-    ]
-    rels = [
-        ("Microsoft", "Edge", "Application", "msedge.exe"),
-        ("Google", "Chrome", "Application", "chrome.exe"),
-    ]
-    for root in roots:
-        for rel in rels:
-            p = root.joinpath(*rel)
-            try:
-                if p.is_file():
-                    return str(p)
-            except Exception:
-                continue
-    return None
-
-
-def _run_app_browser(url: str) -> bool:
-    exe = _find_app_browser()
-    if not exe:
-        return False
-    profile = DATA_DIR / "app-window"
-    profile.mkdir(parents=True, exist_ok=True)
-    args = [
-        exe, f"--app={url}", f"--user-data-dir={profile}", f"--window-size={WIDTH},{HEIGHT}",
-        "--no-first-run", "--no-default-browser-check", "--disable-features=msEdgeSidebarV2,msEdgeSplitScreen",
-    ]
-    try:
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("启动应用窗口失败: %s", exc)
-        return False
-    try:
-        proc.wait()
-    except KeyboardInterrupt:
-        pass
-    return True
-
-
 def open_window(url: str, *, prefer: str = "auto") -> str:
-    """打开启动器界面并阻塞到窗口关闭。返回使用的模式。"""
-    if prefer != "browser":
-        try:
-            import webview  # type: ignore
+    """打开启动器界面并阻塞到窗口关闭。返回使用的模式。
 
-            return _run_pywebview(webview, url)
-        except WindowOpenError as exc:
-            log.warning("pywebview 不可用，回退到浏览器窗口: %s", exc)
-        except ImportError:
-            log.info("未安装 pywebview，使用浏览器窗口模式")
-        except Exception as exc:  # noqa: BLE001
-            log.warning("pywebview 启动失败，回退到浏览器窗口: %s", exc)
-        if _run_app_browser(url):
-            return "app-browser"
+    默认仅使用内置 WebView 窗口；启动失败抛出 WindowOpenError，由调用方提示用户，
+    不会静默回退到浏览器（避免运行时弹出多余网页）。
+    """
+    if prefer == "browser":
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        try:
+            while True:
+                time.sleep(0.8)
+        except KeyboardInterrupt:
+            pass
+        return "browser"
+
     try:
-        webbrowser.open(url)
-    except Exception:
-        pass
+        import webview  # type: ignore
+    except Exception as exc:  # noqa: BLE001
+        raise WindowOpenError(
+            "缺少应用窗口组件（pywebview）。请使用发布版 AICG3D-Basalt.exe，"
+            "或执行 pip install pywebview 后重试。") from exc
     try:
-        while True:
-            time.sleep(0.8)
-    except KeyboardInterrupt:
-        pass
-    return "browser"
+        return _run_pywebview(webview, url)
+    except WindowOpenError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise WindowOpenError(f"应用窗口启动失败：{exc}") from exc

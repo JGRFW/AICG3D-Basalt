@@ -81,6 +81,19 @@ def _basalt_meta_location(path: Path) -> tuple[Path, int, int] | None:
     return None
 
 
+def api_alias_for(path: Path, taken=()) -> str:
+    """模型对外 API 使用的模型 ID（写入配置的 alias）：取文件名 stem，空白与非法字符规范为 '-'。"""
+    stem = re.sub(r"\s+", "-", str(path.stem).strip())
+    stem = re.sub(r"[^0-9A-Za-z._\-]+", "-", stem).strip("-.") or "basalt"
+    used = {str(t) for t in taken if t}
+    alias = stem
+    n = 2
+    while alias in used:
+        alias = f"{stem}-{n}"
+        n += 1
+    return alias
+
+
 def _basalt_part_index(path: Path) -> int | None:
     """返回 .basalt 文件在分卷包中的序号（0 为主文件）；非 .basalt 返回 None。"""
     try:
@@ -947,6 +960,9 @@ class KernelManager:
                 others.append(m)
         if entry is None:
             entry = {"model": rel}
+        if not entry.get("alias"):
+            # 固定对外 API 的模型 ID（/v1/models 的 id = alias），便于复制给其它智能体并保持稳定
+            entry["alias"] = api_alias_for(target, [m.get("alias") for m in others if isinstance(m, dict)])
         if ctx is not None:
             entry["max-context"] = int(ctx)
             entry.pop("context", None)
@@ -972,6 +988,10 @@ class KernelManager:
             except ValueError:
                 rel = chosen["path"]
             entry = {"model": rel.replace("\\", "/")}
+            try:
+                entry["alias"] = api_alias_for(Path(chosen["path"]))
+            except Exception:  # noqa: BLE001
+                pass
             if chosen.get("context"):
                 entry["max-context"] = int(chosen["context"])
             models.append(entry)

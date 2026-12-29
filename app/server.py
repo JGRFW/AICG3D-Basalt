@@ -93,6 +93,13 @@ class LauncherHandler(BaseHTTPRequestHandler):
             if path == "/api/models":
                 self._json({"ok": True, "models": app.kernel.scan_models()})
                 return
+            if path == "/api/models/library":
+                refresh = str((query.get("refresh") or ["0"])[0]).lower() in ("1", "true", "yes")
+                self._json({"ok": True, "library": app.model_library(refresh)})
+                return
+            if path == "/api/agents/status":
+                self._json({"ok": True, "agents": app.agents_status(force=True)})
+                return
             if path == "/api/telemetry":
                 self._json({"ok": True, "telemetry": app.telemetry_sample()})
                 return
@@ -207,6 +214,15 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "models": scan})
             elif path == "/api/engine/open-console":
                 self._json({"ok": True, "url": app.open_console()})
+            elif path == "/api/engine/open-browser":
+                self._json({"ok": True, "url": app.open_browser()})
+            elif path == "/api/models/download":
+                entry_id = str(body.get("entry") or body.get("id") or "")
+                job = app.start_model_download(entry_id)
+                self._json({"ok": True, "job": job.to_dict()})
+            elif path == "/api/agents/pair":
+                res = app.pair_agent(str(body.get("agent") or ""))
+                self._json({"ok": True, **res})
             elif path == "/api/engine/doctor":
                 doc = app.kernel.doctor(force=True)
                 app.publish_state()
@@ -247,8 +263,10 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "result": result})
             elif path == "/api/open-url":
                 url = str(body.get("url") or "")
-                allowed = ("https://github.com/", "https://huggingface.co/", "https://basaltllm.com",
-                           "https://docs.astral.sh/", "https://www.python.org/", "https://discord.gg/")
+                hub = str(app.modellib.hub_base() or "").rstrip("/") + "/"
+                allowed = ("https://github.com/", "https://huggingface.co/", "https://hf-mirror.com/", hub,
+                           "https://basaltllm.com", "https://docs.astral.sh/", "https://www.python.org/",
+                           "https://discord.gg/")
                 if not url.startswith(allowed):
                     raise LauncherError("只允许打开信任的 https 链接", "BAD_URL")
                 from .app import _open_url

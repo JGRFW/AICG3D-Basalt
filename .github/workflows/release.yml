@@ -1,6 +1,6 @@
 name: Release UI Package
 
-# 打 tag（如 v1.0.1）即自动：校验版本号 → 打包界面更新包 → 创建 GitHub Release 并上传 zip
+# 打 tag（如 v1.1.0）即自动：校验版本号 → 打包界面更新包 + Windows 单文件 EXE → 创建 GitHub Release 并上传全部资产
 on:
   push:
     tags:
@@ -15,7 +15,31 @@ permissions:
   contents: write
 
 jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装打包依赖
+        run: pip install pyinstaller pywebview pythonnet pyyaml pillow
+
+      - name: 打包 Windows 单文件 EXE
+        run: python tools/build_exe.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basalt-exe
+          path: |
+            dist/AICG3D-Basalt.exe
+            dist/AICG3D-Basalt.exe.sha256
+          if-no-files-found: error
+
   release:
+    needs: build-exe
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +69,11 @@ jobs:
       - name: 打包界面更新包
         run: python tools/pack_ui_release.py
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: basalt-exe
+          path: dist
+
       - name: 创建 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -62,7 +91,8 @@ jobs:
             EXTRA+=(--generate-notes)
           fi
           gh release create "v${VER}" "$ZIP" "$SUMS" \
-            --title "AICG3D-Basalt UI v${VER}" \
+            dist/AICG3D-Basalt.exe dist/AICG3D-Basalt.exe.sha256 \
+            --title "AICG3D-Basalt v${VER}" \
             --target "$GITHUB_SHA" \
             "${EXTRA[@]}"
           echo "已发布：https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VER}"

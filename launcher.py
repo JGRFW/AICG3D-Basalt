@@ -2,11 +2,11 @@
 """AICG3D-Basalt 启动器入口。
 
 用法：
-    python launcher.py             正常启动（自动选择 pywebview / Edge 应用窗口 / 默认浏览器）
-    python launcher.py --browser   强制用默认浏览器打开界面
+    python launcher.py             正常启动（仅使用内置无边框窗口，不会自动打开浏览器）
+    python launcher.py --browser   显式用系统默认浏览器打开界面（仅调试用）
     python launcher.py --port 8765 指定本地服务端口（默认随机空闲端口）
 
-仅依赖 Python 3.10+ 标准库；pywebview 为可选增强（无边框原生窗口）。
+仅依赖 Python 3.10+ 标准库；pywebview 为窗口组件（发布版 exe 已内置）。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-if str(ROOT) not in sys.path:
+if not getattr(sys, "frozen", False) and str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app import util as U  # noqa: E402
@@ -88,15 +88,20 @@ def main(argv=None) -> int:
         url = existing_instance_url()
         if url:
             log.info("检测到已运行的实例：%s，直接打开窗口", url)
-            from app.window import open_window
+            from app.window import WindowOpenError, message_box, open_window
 
-            open_window(url, prefer=prefer)
+            try:
+                open_window(url, prefer=prefer)
+            except WindowOpenError as exc:
+                log.error("打开窗口失败：%s", exc)
+                message_box(str(exc), "AICG3D-Basalt 无法创建窗口", error=True)
+                return 1
             return 0
 
     prev_runtime = U.read_json(U.RUNTIME_FILE, {}) or {}
     from app.app import App
     from app.server import start_server_thread
-    from app.window import open_window
+    from app.window import WindowOpenError, message_box, open_window
 
     app = App()
     try:
@@ -113,19 +118,29 @@ def main(argv=None) -> int:
             log.exception("接管引擎失败")
     app.write_runtime()
     url = f"http://127.0.0.1:{app.port}/"
+    code = 0
     try:
         mode = open_window(url, prefer=prefer)
         log.info("窗口已打开（模式：%s），窗口关闭后退出", mode)
-    except Exception:
+    except WindowOpenError as exc:
+        log.error("打开窗口失败：%s", exc)
+        message_box(str(exc), "AICG3D-Basalt 无法创建窗口", error=True)
+        code = 1
+    except Exception as exc:  # noqa: BLE001
         log.exception("打开窗口失败")
+        message_box(f"启动界面窗口时出错：{exc}", "AICG3D-Basalt", error=True)
+        code = 1
     finally:
         app.shutdown()
         log.info("启动器已退出")
-    return 0
+    return code
 
 
 if __name__ == "__main__":
     try:
+        import multiprocessing
+
+        multiprocessing.freeze_support()
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(0)

@@ -17,6 +17,8 @@ DEFAULTS = {
     "github_token": "",
     # 启动时自动检查更新
     "auto_check_updates": True,
+    # 模型库下载源：True 优先使用国内镜像 hf-mirror.com，False 直连 huggingface.co
+    "hf_mirror": True,
     # 内核目录（相对启动器根目录或绝对路径）
     "kernel_dir": "kernel",
     # 模型目录（相对启动器根目录或绝对路径）：自动扫描其中的 .basalt 文件供启动时选择
@@ -42,8 +44,9 @@ class Settings:
         for k in _STR_KEYS:
             if isinstance(raw.get(k), str):
                 self._data[k] = raw[k].strip() if k in ("ui_repo", "kernel_repo", "github_proxy", "github_token") else raw[k]
-        if isinstance(raw.get("auto_check_updates"), bool):
-            self._data["auto_check_updates"] = raw["auto_check_updates"]
+        for bk in ("auto_check_updates", "hf_mirror"):
+            if isinstance(raw.get(bk), bool):
+                self._data[bk] = raw[bk]
 
     def save(self) -> None:
         write_json(SETTINGS_FILE, self._data)
@@ -75,10 +78,11 @@ class Settings:
                 if self._data.get(k) != v:
                     self._data[k] = v
                     changed = True
-            if "auto_check_updates" in payload and isinstance(payload["auto_check_updates"], bool):
-                if self._data["auto_check_updates"] != payload["auto_check_updates"]:
-                    self._data["auto_check_updates"] = payload["auto_check_updates"]
-                    changed = True
+            for bk in ("auto_check_updates", "hf_mirror"):
+                if bk in payload and isinstance(payload[bk], bool):
+                    if self._data[bk] != payload[bk]:
+                        self._data[bk] = payload[bk]
+                        changed = True
         if changed:
             self.save()
         return self.public()

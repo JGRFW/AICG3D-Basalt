@@ -8,12 +8,23 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-UI_DIR = ROOT / "ui"
+# 打包成 exe（PyInstaller）后：用户数据与可替换界面放在 exe 同目录（ROOT），
+# 内置只读资源放在一次性解包目录（BUNDLE_DIR = sys._MEIPASS）。
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    ROOT = Path(sys.executable).resolve().parent
+    BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT))
+else:
+    ROOT = Path(__file__).resolve().parent.parent
+    BUNDLE_DIR = ROOT
+BUNDLE_UI_DIR = BUNDLE_DIR / "ui"
+# 界面文件优先用外置 ui/（界面自更新写入此处），没有则用内置资源
+UI_DIR = ROOT / "ui" if ((not FROZEN) or (ROOT / "ui" / "index.html").is_file()) else BUNDLE_UI_DIR
 DATA_DIR = ROOT / "data"
 LOGS_DIR = DATA_DIR / "logs"
 DOWNLOADS_DIR = DATA_DIR / "downloads"
@@ -25,6 +36,16 @@ KERNEL_STATE_FILE = DATA_DIR / "kernel_state.json"
 MODEL_STATE_FILE = DATA_DIR / "model_state.json"
 RUNTIME_FILE = DATA_DIR / "runtime.json"
 VERSION_FILE = ROOT / "version.json"
+
+
+def version_file() -> Path:
+    """版本信息文件：exe 模式下同目录有外置 version.json（界面更新写入）时优先用它。"""
+    if FROZEN:
+        ext = ROOT / "version.json"
+        if ext.is_file():
+            return ext
+        return BUNDLE_DIR / "version.json"
+    return VERSION_FILE
 
 
 def ensure_dirs() -> None:
@@ -85,7 +106,7 @@ def cmp_version(a: str, b: str) -> int:
 
 
 def current_launcher_info() -> dict:
-    data = read_json(VERSION_FILE, {}) or {}
+    data = read_json(version_file(), {}) or {}
     return {
         "name": data.get("name") or "AICG3D-Basalt",
         "version": str(data.get("version") or "0.0.0"),

@@ -75,13 +75,22 @@
     ms && !!ms.configured_ok,
     ((ms && ms.models) || []).map((m) => [m.name, m.size, m.mtime, m.active ? 1 : 0, m.max_context || 0, m.context || 0]),
   ]);
+  const libFmtNum = (n) => {
+    n = Number(n) || 0;
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k';
+    return String(n);
+  };
 
   // ------------------------------------------------------------------ 全局状态
 
   const S = {
     state: null,
-    modalKind: null,      // null | 'confirm' | 'job' | 'doctor'
+    modalKind: null,      // null | 'confirm' | 'job' | 'doctor' | 'library'
     confirm: null,
+    agentsOpen: false,
+    agentsSig: '',
+    lib: { open: false, loading: false, error: '', data: null, loadedAt: 0, tab: 'official', query: '', token: 0, reopen: false },
     job: null,
     jobPrevState: null,
     doctorRunning: false,
@@ -239,10 +248,15 @@
     S.state = st;
     if (st.models) S.modelsSig = modelsSignature(st.models);
     renderHeader();
+    renderApiBar();
     renderHero();
     renderMonitor();
     renderCheck();
     renderUpdates();
+    if (S.agentsOpen) {
+      const sig = agentsSigOf();
+      if (sig !== S.agentsSig) { S.agentsSig = sig; renderAgentMenu(); }
+    }
     if (!st.doctor && !S.doctorRunning && !S.doctorFailed) scheduleDoctor();
   }
 
@@ -270,6 +284,14 @@
       vk.textContent = st.kernel.installed ? 'v' + st.kernel.version : '未安装';
       vk.parentElement.classList.toggle('accent', st.kernel.installed);
     }
+    const ag = st.agents || {};
+    const paired = AGENT_DEFS.filter((d) => ag[d.key] && ag[d.key].paired).length;
+    const badge = $('#agent-badge');
+    if (badge) {
+      badge.hidden = paired === 0;
+      badge.textContent = String(paired);
+      badge.title = `已配对 ${paired} 个 Agent`;
+    }
   }
 
   // ------------------------------------------------------------------ Hero
@@ -293,7 +315,7 @@
     running: {
       tone: 'ok', badge: '运行中',
       title: '引擎<em>运行中</em>',
-      sub: 'Basalt 服务已就绪。打开控制台，开始与本地模型对话。',
+      sub: 'Basalt 服务已就绪。点击「打开浏览器」在网页控制台中对话，或复制上方 API 地址给其它智能体。',
     },
     error: {
       tone: 'danger', badge: '异常退出',
@@ -373,7 +395,7 @@
     } else {
       view = ENGINE_VIEWS[eng.state] || ENGINE_VIEWS.stopped;
       if (eng.external && eng.state === 'running') {
-        view = Object.assign({}, view, { badge: '运行中 · 外部', sub: '检测到外部启动的 Basalt 服务正在该端口运行，可直接打开控制台使用。' });
+        view = Object.assign({}, view, { badge: '运行中 · 外部', sub: '检测到外部启动的 Basalt 服务正在该端口运行，可直接打开浏览器使用。' });
       }
       if (eng.state === 'error' && eng.last_error) {
         view = Object.assign({}, view, { sub: esc(eng.last_error) });
@@ -401,11 +423,11 @@
     } else if (eng.state === 'starting' || eng.state === 'loading') {
       actions.push(`<button class="btn danger lg" data-action="engine-stop"${dis}>${icon('stop')}停止引擎</button>`);
       const busyHint = eng.state === 'loading'
-        ? `模型加载中${typeof eng.percent === 'number' ? `（${Math.round(eng.percent)}%）` : ''}，完成后即可打开控制台`
+        ? `模型加载中${typeof eng.percent === 'number' ? `（${Math.round(eng.percent)}%）` : ''}，完成后即可打开浏览器对话`
         : '正在拉起 Basalt 服务进程，请稍候…';
       actions.push(`<span class="action-hint">${esc(busyHint)}</span>`);
     } else {
-      const openBtn = `<button class="btn primary lg" data-action="open-console">${icon('external')}打开控制台</button>`;
+      const openBtn = `<button class="btn primary lg" data-action="open-browser" title="在浏览器中打开 Basalt 网页控制台（对话界面）">${icon('globe')}打开浏览器</button>`;
       actions.push(openBtn);
       if (eng.external) {
         actions.push(`<span class="muted" style="margin-left:4px">该服务由外部进程启动，启动器仅作监控</span>`);
@@ -1301,9 +1323,405 @@
     }
   }
 
-  async function openConsole() {
-    try { await api('/api/engine/open-console', {}); }
-    catch (e) { toast('无法打开控制台：' + esc(e.message), 'error'); }
+  async function openBrowser() {
+    try {
+      const r = await api('/api/engine/open-browser', {});
+      toast(`已在浏览器打开 Basalt 网页控制台：<code>${esc(r.url || '')}</code>`, 'success', { duration: 4500 });
+    } catch (e) { toast('无法打开浏览器：' + esc(e.message), 'error', { duration: 5000 }); }
+  }
+  const openConsole = openBrowser;  // 兼容旧引用
+
+  // ------------------------------------------------------------------ API 接入条 / 复制 / 打开浏览器
+
+  async function copyApiUrl() {
+    const st = S.state;
+    const url = st && st.api && st.api.url;
+    if (!url) return;
+    const ok = await copyText(url);
+    toast(ok ? `已复制 API 地址：<code>${esc(url)}</code>` : '复制失败，请手动选择地址复制', ok ? 'success' : 'error');
+  }
+
+  async function copyModelId() {
+    const st = S.state;
+    const id = st && st.api && st.api.model;
+    if (!id) { toast('尚未确定模型 ID：请先选择模型或启动引擎', 'warn'); return; }
+    const ok = await copyText(id);
+    toast(ok ? `已复制模型 ID：<code>${esc(id)}</code>` : '复制失败，请手动选择模型 ID 复制', ok ? 'success' : 'error');
+  }
+
+  function renderApiBar() {
+    const root = $('#api-bar');
+    const st = S.state;
+    if (!root || !st) return;
+    const api = st.api || {};
+    const port = api.port || 8080;
+    const url = api.url || `http://127.0.0.1:${port}/v1`;
+    const modelId = api.model || '';
+    const ctx = api.context ? fmtCtx(api.context) : '';
+    const serving = !!api.serving;
+    const ready = !!api.ready;
+    const engState = api.state || 'stopped';
+    const stateCls = ready ? 'ok' : serving ? 'warn' : (engState === 'error' ? 'danger' : 'idle');
+    const stateText = ready ? '服务就绪' : serving ? (engState === 'loading' ? '加载模型中' : '启动中') : (engState === 'error' ? '引擎异常' : '引擎未启动');
+    const browserDis = serving ? '' : ' disabled';
+    const browserTitle = serving ? '在浏览器中打开 Basalt 网页控制台（对话界面）' : '启动引擎后可用';
+    root.innerHTML = `
+      <div class="api-lead">
+        <span class="api-ico">${icon('bolt')}</span>
+        <span class="api-lead-text">
+          <b>API 接入地址</b>
+          <i>OpenAI 兼容接口 · 复制给其它智能体即可调用</i>
+        </span>
+      </div>
+      <div class="api-url" title="点击右侧按钮复制，或手动选择文本">
+        <code id="api-url-text">${esc(url)}</code>
+        <button class="btn ghost sm" data-action="copy-api-url">${icon('copy')}复制地址</button>
+      </div>
+      <div class="api-model${modelId ? '' : ' is-empty'}">
+        <span class="api-model-label">模型 ID</span>
+        <code id="api-model-text" title="${esc(modelId || '尚未选择模型')}">${esc(modelId || '尚未选择模型')}</code>
+        <button class="icon-btn sm" data-action="copy-model-id" title="复制模型 ID"${modelId ? '' : ' disabled'}>${icon('copy')}</button>
+        ${ctx ? `<span class="api-ctx" title="当前上下文长度（tokens）">${icon('layers')}${esc(ctx)}</span>` : ''}
+      </div>
+      <span class="api-spacer"></span>
+      <span class="api-state ${stateCls}" title="${esc(api.source === 'config-derived' || api.source === 'selected' ? '模型 ID 将在启动引擎时写入配置并固定' : '')}"><i class="dot"></i>${esc(stateText)}</span>
+      <button class="btn primary sm api-open" data-action="open-browser" title="${esc(browserTitle)}"${browserDis}>${icon('globe')}打开浏览器</button>`;
+  }
+
+  // ------------------------------------------------------------------ Agent 一键配对
+
+  const AGENT_DEFS = [
+    { key: 'deepseek-harness', name: 'DeepSeek Harness', ico: 'terminal', where: '~/.dsh/profiles/*/cordis.patch.yml' },
+    { key: 'workbuddy', name: 'WorkBuddy', ico: 'layers', where: '~/.workbuddy/models.json' },
+  ];
+
+  function agentsSigOf() {
+    const st = S.state || {};
+    return JSON.stringify([st.agents || {}, (st.api && [st.api.url, st.api.model, st.api.context]) || null]);
+  }
+
+  function toggleAgentMenu(force) {
+    const next = force === undefined ? !S.agentsOpen : !!force;
+    S.agentsOpen = next;
+    const menu = $('#agent-menu');
+    const btn = $('#nav-agent');
+    if (menu) menu.hidden = !next;
+    if (btn) { btn.classList.toggle('on', next); btn.setAttribute('aria-expanded', next ? 'true' : 'false'); }
+    if (next) { S.agentsSig = agentsSigOf(); renderAgentMenu(); }
+  }
+
+  function closeAgentMenu() { if (S.agentsOpen) toggleAgentMenu(false); }
+
+  function renderAgentMenu() {
+    const menu = $('#agent-menu');
+    if (!menu) return;
+    const st = S.state || {};
+    const ag = st.agents || {};
+    const apiInfo = st.api || {};
+    const url = apiInfo.url || '';
+    const rows = AGENT_DEFS.map((d) => {
+      const a = ag[d.key] || {};
+      const installed = !!a.installed;
+      const paired = installed && !!a.paired;
+      const stCls = !installed ? 'muted' : paired ? 'ok' : 'warn';
+      const stTxt = !installed ? '未检测到' : paired ? '已配对' : '未配对';
+      let detail;
+      if (!installed) detail = `未在本机找到 <code>${esc(d.where)}</code>`;
+      else if (a.url) detail = `当前指向 <code>${esc(a.url)}</code>${a.model ? ` · <code>${esc(a.model)}</code>` : ''}`;
+      else detail = `配置位置 <code>${esc(d.where)}</code>`;
+      const can = installed && !!apiInfo.model;
+      const btnTitle = !installed ? '未检测到该 Agent 的配置目录' : (!apiInfo.model ? '请先选择模型或启动引擎以确定模型 ID' : `把当前地址与模型 ID 写入 ${d.name}（自动备份原配置）`);
+      return `<div class="agent-item${paired ? ' is-paired' : ''}">
+        <div class="agent-ico">${icon(d.ico)}</div>
+        <div class="agent-body">
+          <div class="agent-line1"><b>${esc(d.name)}</b><span class="agent-state ${stCls}"><i></i>${stTxt}</span></div>
+          <div class="agent-detail">${detail}</div>
+        </div>
+        <button class="btn ${paired ? 'ghost' : 'primary'} sm" data-action="agent-pair" data-agent="${d.key}"${can ? '' : ' disabled'} title="${esc(btnTitle)}">${pairBtnLabel(paired)}</button>
+      </div>`;
+    }).join('');
+    menu.innerHTML = `
+      <div class="agent-menu-head">
+        <span class="am-title">AGENT 自动配对</span>
+        <span class="am-api" title="${esc(url)}">${esc(url || '—')}</span>
+      </div>
+      ${rows}
+      <div class="agent-menu-foot">${icon('info')}<span>点一下即把当前 API 地址、模型 ID${apiInfo.context ? ' 与上下文长度' : ''}写入对应 Agent（先自动备份原配置，不改动其它设置）。配对后重启该客户端生效。</span></div>`;
+  }
+
+  function pairBtnLabel(paired) { return paired ? '重新配对' : '一键配对'; }
+
+  async function pairAgent(agent, btn) {
+    const def = AGENT_DEFS.find((d) => d.key === agent);
+    if (!def) return;
+    if (btn) { btn.classList.add('is-loading'); btn.disabled = true; }
+    try {
+      const r = await api('/api/agents/pair', { agent });
+      if (S.state) {
+        if (r.agents) S.state.agents = r.agents;
+        if (r.api) S.state.api = r.api;
+      }
+      S.agentsSig = agentsSigOf();
+      renderHeader();
+      renderApiBar();
+      if (S.agentsOpen) renderAgentMenu();
+      const res = r.result || {};
+      const apiInfo = r.api || {};
+      const profiles = (res.targets || []).map((t) => t.profile).filter(Boolean);
+      const where = agent === 'workbuddy' ? 'WorkBuddy 自定义模型' : `DeepSeek Harness${profiles.length ? '（' + profiles.join(' / ') + '）' : ''}`;
+      const extra = [];
+      if (res.provider) extra.push('provider ' + res.provider);
+      if (res.backup || (res.targets || []).some((t) => t.backup)) extra.push('已备份原配置');
+      toast(`${esc(def.name)} 配对成功：已写入 <b>${esc(apiInfo.url || '')}</b> · 模型 <code>${esc(apiInfo.model || '')}</code><br><span class="t-sub">写入 ${esc(where)}${extra.length ? ' · ' + esc(extra.join(' · ')) : ''}；请重启 ${esc(def.name)} 后生效</span>`, 'success', { duration: 8500 });
+    } catch (e) {
+      toast(`${esc(def.name)} 配对失败：${esc(e.message)}`, 'error', { duration: 7000 });
+      if (S.agentsOpen) renderAgentMenu();
+    }
+  }
+
+  // ------------------------------------------------------------------ 模型库（官方 / 社区）
+
+  const LIB_TABS = [
+    { key: 'official', label: '官方 Basalt 模型' },
+    { key: 'community', label: '社区非官方模型' },
+  ];
+
+  function libEntries() {
+    const d = S.lib.data;
+    if (!d) return [];
+    const list = (S.lib.tab === 'community' ? d.community : d.official) || [];
+    const q = S.lib.query.trim().toLowerCase();
+    if (!q) return list;
+    const terms = q.split(/\s+/);
+    return list.filter((e) => {
+      const hay = `${e.title || ''} ${e.repo || ''} ${e.stem || ''} ${e.quant || ''} ${(e.tags || []).join(' ')} ${e.author || ''}`.toLowerCase();
+      return terms.every((t) => hay.includes(t));
+    });
+  }
+
+  function activeJobInfo() {
+    const aj = S.state && S.state.active_job;
+    const busy = !!(aj && (aj.state === 'running' || aj.state === 'pending'));
+    return { job: busy ? aj : null, busy };
+  }
+
+  function libRowHtml(e, jobBusy, base) {
+    const loc = e.local || { state: 'none', have: 0, total: 0 };
+    const st = loc.state || 'none';
+    let badge = '';
+    if (st === 'installed') badge = `<span class="lib-badge ok">${icon('check')}已安装</span>`;
+    else if (st === 'outdated') badge = `<span class="lib-badge warn">${icon('alert')}有更新</span>`;
+    else if (st === 'partial') badge = `<span class="lib-badge warn">${icon('download')}已下载 ${loc.have}/${loc.total}</span>`;
+    let action;
+    if (st === 'installed') {
+      action = `<button class="btn ghost sm" disabled title="已完整安装到模型目录">${icon('check')}已安装</button>`;
+    } else {
+      const label = st === 'outdated' ? '更新' : st === 'partial' ? '继续下载' : '下载';
+      action = `<button class="btn primary sm" data-action="lib-download" data-id="${esc(e.id)}"${jobBusy ? ' disabled title="有任务正在进行，请等待完成"' : ''}>${icon('download')}${label}</button>`;
+    }
+    const files = e.files || [];
+    const fileHint = files.length > 1 ? `${files.length} 个分卷文件` : basename((files[0] && files[0].path) || (e.stem + '.basalt'));
+    const pageUrl = `${base}/${e.repo}`;
+    const meta = [];
+    if (e.license) meta.push(`<span class="lib-tag" title="许可证">${icon('tag')}${esc(e.license)}</span>`);
+    if (e.downloads) meta.push(`<span class="lib-tag" title="下载量">${icon('download')}${esc(libFmtNum(e.downloads))}</span>`);
+    meta.push(`<span class="lib-tag" title="更新时间">${icon('refresh')}${esc(fmtDate(e.updated))}</span>`);
+    return `<div class="lib-row ${e.official ? 'official' : 'community'}">
+      <div class="lib-icon">${icon(e.official ? 'hex' : 'cube')}</div>
+      <div class="lib-main">
+        <div class="lib-title">
+          <span class="lib-name" title="${esc(e.title)}">${esc(e.title)}</span>
+          <span class="lib-badge ${e.official ? 'official' : 'community'}">${e.official ? '官方' : '社区'}</span>${badge}
+        </div>
+        <div class="lib-specs">${esc(e.specs || '')}<span class="lib-sep">·</span><span class="lib-repo-inline" title="${esc(e.repo)}">${esc(e.repo)}</span></div>
+        <div class="lib-subline"><span class="lib-file" title="${esc(fileHint)}">${esc(fileHint)}</span>${meta.join('')}</div>
+      </div>
+      <div class="lib-side">
+        <div class="lib-size-wrap">
+          <div class="lib-size">${fmtSize(e.size)}</div>
+          <div class="lib-rank">${e.official ? 'Basalt 官方' : ('社区热度 #' + (e.rank || '—'))}</div>
+        </div>
+        <div class="lib-actions">
+          <button class="btn ghost sm" data-action="lib-open-page" data-url="${esc(pageUrl)}" title="在浏览器打开模型页面">${icon('external')}页面</button>
+          ${action}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function libListHtml(data, jobBusy) {
+    const entries = libEntries();
+    if (!entries.length) {
+      const q = S.lib.query.trim();
+      return `<div class="lib-empty">${icon(q ? 'search' : 'cube')}<b>${q ? '没有匹配的模型' : '暂无模型'}</b>
+        <span>${q ? '换个关键词试试，或清空搜索框查看全部模型' : '可以点击刷新重新获取模型目录'}</span>
+        ${q ? '<button class="btn ghost sm" data-action="lib-clear-search">清空搜索</button>' : ''}</div>`;
+    }
+    return entries.map((e) => libRowHtml(e, jobBusy, data.base || 'https://huggingface.co')).join('');
+  }
+
+  function libSkeletonHtml() {
+    let rows = '';
+    for (let i = 0; i < 6; i += 1) {
+      rows += `<div class="lib-skel"><i class="sk-ico"></i><div class="sk-lines"><i class="sk-l1"></i><i class="sk-l2"></i></div><i class="sk-btn"></i></div>`;
+    }
+    return `<div class="lib-loading-note">${icon('refresh', 'spin')}<div><b>正在获取模型目录…</b><span>首次打开会从 Hugging Face（或国内镜像）拉取官方与社区仓库信息，约 10–20 秒；之后 10 分钟内直接使用缓存。</span></div></div>${rows}`;
+  }
+
+  function libBodyHtml() {
+    const lib = S.lib;
+    const data = lib.data;
+    if (!data) {
+      if (lib.loading) return libSkeletonHtml();
+      if (lib.error) {
+        return `<div class="lib-empty err">${icon('alert')}<b>模型目录加载失败</b><span>${esc(lib.error)}</span>
+          <button class="btn primary sm" data-action="lib-refresh">${icon('refresh')}重试</button></div>`;
+      }
+      return '';
+    }
+    const { job, busy } = activeJobInfo();
+    const banners = [];
+    if (lib.loading) banners.push(`<div class="lib-banner info">${icon('refresh', 'spin')}<div class="lb-text"><b>正在刷新模型目录…</b></div></div>`);
+    else if (data.error) banners.push(`<div class="lib-banner warn">${icon('alert')}<div class="lb-text"><b>联网刷新失败，当前展示的是缓存目录</b><span>${esc(data.error)}</span></div></div>`);
+    if (busy && job.kind === 'model_download') {
+      const pct = typeof job.percent === 'number' ? Math.round(job.percent) : 0;
+      banners.push(`<div class="lib-banner job">${icon('download')}<div class="lb-text"><b>正在下载：${esc(job.title || '')}</b><span>${esc(job.message || job.step || '')}</span></div><span class="lb-pct">${pct}%</span><button class="btn ghost sm" data-action="job-open-active">查看进度</button></div>`);
+    } else if (busy) {
+      banners.push(`<div class="lib-banner warn">${icon('info')}<div class="lb-text"><b>当前有其它任务正在进行：${esc(job.title || '')}</b><span>任务完成前无法开始新的下载</span></div></div>`);
+    }
+    return `${banners.join('')}<div class="lib-list" id="lib-list">${libListHtml(data, busy)}</div>`;
+  }
+
+  function renderLibraryModal() {
+    if (S.modalKind !== 'library' && !S.lib.open) return;
+    const lib = S.lib;
+    const data = lib.data;
+    const counts = (data && data.counts) || {};
+    const tabs = LIB_TABS.map((t) => {
+      const n = data ? (counts[t.key] != null ? counts[t.key] : ((data[t.key] || []).length)) : null;
+      return `<button class="lib-tab${lib.tab === t.key ? ' active' : ''}" data-action="lib-tab" data-tab="${t.key}" role="tab" aria-selected="${lib.tab === t.key}">${esc(t.label)}<b>${n == null ? '…' : n}</b></button>`;
+    }).join('');
+    const mirror = data ? (data.mirror ? 'hf-mirror.com 镜像' : 'huggingface.co') : 'Hugging Face';
+    const installed = counts.installed || 0;
+    const updates = counts.updates || 0;
+    const st = S.state || {};
+    const modelDir = (st.settings && st.settings.models_dir_resolved) || (st.models && st.models.dir) || 'models';
+    const sub = data ? `官方与社区 Basalt 模型 · 已安装 ${installed} 个${updates ? ` · ${updates} 个可更新` : ''}` : '官方与社区 Basalt 模型 · 一键下载到模型目录';
+    $('#modal-root').innerHTML = `
+      <div class="modal-layer" data-layer="library">
+        <div class="modal xl library-modal" role="dialog" aria-modal="true" aria-label="模型库">
+          <div class="lib-head">
+            <div class="modal-icon"><svg><use href="#i-library"/></svg></div>
+            <div class="modal-head-text">
+              <h3>模型库</h3>
+              <p>${esc(sub)}</p>
+            </div>
+            <button class="modal-close" data-action="modal-close" title="关闭">${icon('x')}</button>
+          </div>
+          <div class="lib-tabs">
+            <div class="lib-tab-group" role="tablist">${tabs}</div>
+            <div class="lib-tools">
+              <span class="lib-source" title="模型目录与权重下载源（可在设置中切换）">${icon('globe')}${esc(mirror)}</span>
+              <div class="lib-search">${icon('search')}<input id="lib-search" type="text" placeholder="搜索模型 / 仓库 / 量化" value="${esc(lib.query)}" spellcheck="false" autocomplete="off"></div>
+              <button class="icon-btn" data-action="lib-refresh" title="刷新目录（重新联网获取）"${lib.loading ? ' disabled' : ''}>${icon('refresh', lib.loading ? 'spin' : '')}</button>
+              <button class="icon-btn" data-action="lib-open-models" title="打开模型目录">${icon('folder')}</button>
+            </div>
+          </div>
+          <div class="lib-body" id="lib-body">${libBodyHtml()}</div>
+          <div class="lib-foot">
+            <span>${icon('info')}模型直接下载到 <code>${esc(modelDir)}</code>，支持整包（分卷）下载与取消；下载完成后在首页「启动配置」中选择并启动引擎即可。</span>
+            <span class="lib-foot-note">目录来源：Hugging Face</span>
+          </div>
+        </div>
+      </div>`;
+    bindLayerDismiss();
+  }
+
+  function renderLibList() {
+    const box = $('#lib-list');
+    const data = S.lib.data;
+    if (!box || !data) return;
+    box.innerHTML = libListHtml(data, activeJobInfo().busy);
+  }
+
+  async function loadLibrary(refresh) {
+    const token = ++S.lib.token;
+    S.lib.loading = true;
+    S.lib.error = '';
+    if (S.modalKind === 'library') renderLibraryModal();
+    try {
+      const r = await api('/api/models/library' + (refresh ? '?refresh=1' : ''));
+      if (token !== S.lib.token) return;
+      S.lib.data = r.library || null;
+      S.lib.loadedAt = Date.now();
+      if (refresh && S.lib.data) {
+        if (S.lib.data.error) toast('模型库刷新失败，已展示缓存目录：' + esc(S.lib.data.error), 'warn', { duration: 6000 });
+        else toast('模型目录已刷新', 'success');
+      }
+    } catch (e) {
+      if (token !== S.lib.token) return;
+      if (S.lib.data) toast('刷新模型库失败：' + esc(e.message), 'error', { duration: 6000 });
+      else S.lib.error = e.message || '加载失败';
+    } finally {
+      if (token === S.lib.token) {
+        S.lib.loading = false;
+        if (S.modalKind === 'library') renderLibraryModal();
+      }
+    }
+  }
+
+  async function openLibraryModal() {
+    closeAgentMenu();
+    if (S.modalKind === 'library') return;
+    S.modalKind = 'library';
+    S.lib.open = true;
+    S.lib.reopen = false;
+    renderLibraryModal();
+    if (!S.lib.loading) await loadLibrary(false);
+  }
+
+  function closeLibraryModal() {
+    if (S.modalKind !== 'library') return;
+    S.modalKind = null;
+    S.lib.open = false;
+    S.lib.reopen = false;
+    $('#modal-root').innerHTML = '';
+  }
+
+  function libSetTab(tab) {
+    if (!LIB_TABS.some((t) => t.key === tab) || S.lib.tab === tab) return;
+    S.lib.tab = tab;
+    if (S.modalKind === 'library') renderLibraryModal();
+  }
+
+  async function libRefresh() {
+    if (S.lib.loading) return;
+    await loadLibrary(true);
+  }
+
+  async function startModelDownload(entryId, btn) {
+    if (!entryId) return;
+    if (btn) { btn.classList.add('is-loading'); btn.disabled = true; }
+    try {
+      const r = await api('/api/models/download', { entry: entryId });
+      S.lib.reopen = true;
+      openJobModal(r.job);
+    } catch (e) {
+      toast('无法开始下载：' + esc(e.message), 'error', { duration: 6000 });
+      if (btn) { btn.classList.remove('is-loading'); btn.disabled = false; }
+    }
+  }
+
+  async function openActiveJob() {
+    const { job } = activeJobInfo();
+    if (!job) return;
+    try {
+      const r = await api('/api/job?id=' + encodeURIComponent(job.id));
+      if (r.job) {
+        S.lib.reopen = true;
+        openJobModal(r.job);
+      }
+    } catch (e) { toast(esc(e.message), 'error'); }
   }
 
   // ------------------------------------------------------------------ 配置
@@ -1596,10 +2014,12 @@
     kernel_update: { icon: 'chip', heading: '更新 Basalt 内核', running: '正在更新内核', tone: '' },
     ui_update: { icon: 'layout', heading: '更新启动器界面', running: '正在更新界面', tone: '' },
     deps_sync: { icon: 'terminal', heading: '初始化 Python 环境', running: '正在同步 Python 依赖', tone: 'warn' },
+    model_download: { icon: 'cube', heading: '下载模型', running: '正在下载模型权重', tone: '' },
   };
 
   function openJobModal(job) {
     S.modalKind = 'job';
+    S.lib.open = false;
     S.job = job;
     S.jobPrevState = job.state;
     S.jobLogCount = 0;
@@ -1609,10 +2029,15 @@
   function closeJobModal() {
     if (S.modalKind !== 'job') return;
     if (S.job && (S.job.state === 'running' || S.job.state === 'pending')) return;
+    const kind = S.job && S.job.kind;
     S.modalKind = null;
     S.job = null;
     S.jobPrevState = null;
     $('#modal-root').innerHTML = '';
+    if (S.lib.reopen && kind === 'model_download') {
+      S.lib.reopen = false;
+      openLibraryModal();
+    }
   }
 
   async function cancelJob() {
@@ -1672,6 +2097,11 @@
           resultHtml = `<div class="job-result ok"><b>界面已更新至 v${esc(r.version || '')}</b>，正在刷新界面…</div>`;
           footHtml = `<button class="btn primary" data-action="job-close">完成</button>`;
         }
+      } else if (j.kind === 'model_download') {
+        const r = j.result || {};
+        const names = (r.files || []).filter((f) => !f.skipped).length;
+        resultHtml = `<div class="job-result ok"><b>${esc(r.title || '模型')}</b> 已就绪${names ? `（本次下载 ${names} 个文件）` : '（文件已存在，无需重复下载）'}，保存在 <code>${esc(r.dir || 'models')}</code>。返回首页在「启动配置」中选择该模型，启动引擎即可使用。</div>`;
+        footHtml = `<button class="btn primary" data-action="job-close">完成</button>`;
       } else {
         resultHtml = `<div class="job-result ok">Python 依赖同步完成，环境已就绪。</div>`;
         footHtml = `<button class="btn primary" data-action="job-close">完成</button>`;
@@ -1743,6 +2173,9 @@
     } else if (job.kind === 'deps_sync') {
       toast('Python 运行环境已就绪', 'success');
       runDoctor(true);
+    } else if (job.kind === 'model_download') {
+      const r = job.result || {};
+      toast(`模型下载完成：<b>${esc(r.title || '')}</b>，可在「启动配置」中选择并启动`, 'success', { duration: 6500 });
     } else if (job.kind === 'ui_update') {
       const r = job.result || {};
       if (!r.restart_required) {
@@ -1891,6 +2324,7 @@
     f.github_token.value = '';
     f.github_token.placeholder = st.settings.has_token ? '已保存（留空保持不变）' : 'ghp_… / github_pat_…';
     f.auto_check_updates.checked = !!st.settings.auto_check_updates;
+    if (f.hf_mirror) f.hf_mirror.checked = st.settings.hf_mirror !== false;
     f.kernel_dir.value = st.settings.kernel_dir || 'kernel';
     if (f.models_dir) f.models_dir.value = st.settings.models_dir || 'models';
     f.config_path.value = st.settings.config_path || 'kernel/basalt_config.json';
@@ -1922,11 +2356,13 @@
     const f = e.target.elements;
     const btn = $('#btn-save-settings');
     if (btn) btn.disabled = true;
+    const prevMirror = S.state && S.state.settings ? S.state.settings.hf_mirror !== false : true;
     const payload = {
       ui_repo: f.ui_repo.value.trim(),
       kernel_repo: f.kernel_repo.value.trim(),
       github_proxy: f.github_proxy.value.trim(),
       auto_check_updates: !!f.auto_check_updates.checked,
+      hf_mirror: f.hf_mirror ? !!f.hf_mirror.checked : prevMirror,
       kernel_dir: f.kernel_dir.value.trim() || 'kernel',
       models_dir: (f.models_dir.value || '').trim() || 'models',
       config_path: f.config_path.value.trim() || 'kernel/basalt_config.json',
@@ -1937,8 +2373,10 @@
     try {
       const r = await api('/api/settings', payload);
       if (S.state && r.settings) S.state.settings = r.settings;
+      if (r.settings && (r.settings.hf_mirror !== false) !== prevMirror) S.lib.data = null;  // 下载源变了，模型库重新拉取
       toast('设置已保存', 'success');
       closeDrawer();
+      renderApiBar();
       renderHero();
       renderUpdates();
       renderCheck();
@@ -1962,6 +2400,7 @@
       if (layer === 'confirm') closeConfirm();
       else if (layer === 'job') closeJobModal();
       else if (layer === 'doctor') closeDoctorModal();
+      else if (layer === 'library') closeLibraryModal();
     });
   }
 
@@ -1978,7 +2417,20 @@
     'engine-stop': () => { stopEngine(); },
     'engine-restart': () => { restartEngine(); },
     'refresh-models': () => { refreshModels(false); },
-    'open-console': () => { openConsole(); },
+    'open-console': () => { openBrowser(); },
+    'open-browser': () => { openBrowser(); },
+    'copy-api-url': () => { copyApiUrl(); },
+    'copy-model-id': () => { copyModelId(); },
+    'agent-menu': () => { toggleAgentMenu(); },
+    'agent-pair': (el) => { pairAgent(el.dataset.agent, el); },
+    'open-library': () => { openLibraryModal(); },
+    'lib-tab': (el) => { libSetTab(el.dataset.tab); },
+    'lib-refresh': () => { libRefresh(); },
+    'lib-download': (el) => { startModelDownload(el.dataset.id, el); },
+    'lib-open-page': (el) => { api('/api/open-url', { url: el.dataset.url }).catch((err) => toast(esc(err.message), 'error')); },
+    'lib-open-models': () => { api('/api/open-folder', { target: 'models' }).catch((err) => toast(esc(err.message), 'error')); },
+    'lib-clear-search': () => { S.lib.query = ''; const inp = $('#lib-search'); if (inp) inp.value = ''; renderLibList(); },
+    'job-open-active': () => { openActiveJob(); },
     'run-doctor': () => { runDoctor(true); },
     'doctor-detail': () => openDoctorModal(),
     'config-init': () => { initConfig(false); },
@@ -1995,6 +2447,7 @@
       if (S.modalKind === 'doctor') closeDoctorModal();
       else if (S.modalKind === 'confirm') closeConfirm();
       else if (S.modalKind === 'job') closeJobModal();
+      else if (S.modalKind === 'library') closeLibraryModal();
     },
     'job-cancel': () => { cancelJob(); },
     'job-close': () => closeJobModal(),
@@ -2003,6 +2456,7 @@
 
   function bindStatic() {
     document.addEventListener('click', (e) => {
+      if (S.agentsOpen && e.target && !e.target.closest('.agent-wrap')) closeAgentMenu();
       const el = e.target.closest('[data-action]');
       if (!el) return;
       const fn = ACTIONS[el.dataset.action];
@@ -2014,6 +2468,15 @@
     $('#backdrop').addEventListener('click', closeDrawer);
     $('#settings-form').addEventListener('submit', saveSettings);
 
+    // 模型库搜索：只重绘列表，保持输入框焦点
+    document.addEventListener('input', (e) => {
+      const t = e.target;
+      if (t && t.id === 'lib-search') {
+        S.lib.query = t.value || '';
+        renderLibList();
+      }
+    });
+
     // 模型选择 / 上下文长度：任何一次重新渲染后仍然生效（事件委托）
     document.addEventListener('change', (e) => {
       const t = e.target;
@@ -2024,9 +2487,11 @@
 
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (S.agentsOpen) { closeAgentMenu(); return; }
       if (S.modalKind === 'confirm') closeConfirm();
       else if (S.modalKind === 'job') closeJobModal();
       else if (S.modalKind === 'doctor') closeDoctorModal();
+      else if (S.modalKind === 'library') closeLibraryModal();
       else if (S.drawerOpen) closeDrawer();
     });
   }

@@ -11,11 +11,13 @@ from .errors import LauncherError
 from .events import Cancelled, Job
 from .net import NetError, HttpStatusError, apply_proxy, download, get_json
 from .settings import Settings
-from .util import (BACKUPS_DIR, DOWNLOADS_DIR, ROOT, STAGING_DIR, UI_STATE_FILE, cmp_version,
+from .util import (BACKUPS_DIR, DOWNLOADS_DIR, FROZEN, ROOT, STAGING_DIR, UI_STATE_FILE, cmp_version,
                    current_launcher_info, dir_signature, read_json, rmtree_force, write_json)
 
 # 允许被界面更新替换的顶层条目（用户数据 data/、内核 kernel/ 永远不动）
 UPDATE_ITEMS = ("ui", "app", "launcher.py", "version.json", "README.md", "LICENSE", "DISCLAIMER.md", "AICG3D-Basalt.bat")
+# exe 版：程序代码已打进 exe，只替换外置界面资源与版本信息
+UPDATE_ITEMS_FROZEN = ("ui", "version.json")
 BACKEND_ITEMS = ("app", "launcher.py")
 
 
@@ -210,14 +212,15 @@ class UIUpdateManager:
             if not root:
                 raise LauncherError("界面更新包结构异常：缺少 ui/、app/、launcher.py", "BAD_ARCHIVE")
             job.set(step="替换启动器程序文件", percent=74, message="保留 data/ 与 kernel/，仅替换程序文件", force=True)
-            backend_before = dir_signature(ROOT / "app", [ROOT / "launcher.py"])
+            items = UPDATE_ITEMS_FROZEN if FROZEN else UPDATE_ITEMS
+            backend_before = "" if FROZEN else dir_signature(ROOT / "app", [ROOT / "launcher.py"])
             old_ver = self.current()["version"]
             backup = BACKUPS_DIR / f"ui-{re.sub(r'[^0-9A-Za-z._-]', '_', old_ver)}-{int(time.time())}"
             backup.mkdir(parents=True, exist_ok=True)
             moved: list[tuple[str, bool]] = []  # (item, had_old)
             added: list[str] = []
             try:
-                for item in UPDATE_ITEMS:
+                for item in items:
                     src = root / item
                     if not src.exists():
                         continue
@@ -245,8 +248,11 @@ class UIUpdateManager:
                         pass
                 raise LauncherError(f"替换界面文件失败：{exc}。已还原旧版本。", "SWAP_FAILED") from exc
 
-            backend_after = dir_signature(ROOT / "app", [ROOT / "launcher.py"])
-            backend_changed = backend_before != backend_after
+            if FROZEN:
+                backend_changed = False
+            else:
+                backend_after = dir_signature(ROOT / "app", [ROOT / "launcher.py"])
+                backend_changed = backend_before != backend_after
             new_info = current_launcher_info()
             new_version = new_info["version"] or info.get("latest") or old_ver
             prev_state = read_json(UI_STATE_FILE, {}) or {}
@@ -262,7 +268,7 @@ class UIUpdateManager:
             # 仅保留最近 3 个界面备份
             self._prune_ui_backups()
             job.log(f"界面已更新：v{old_ver} → v{new_version}")
-            return {"version": new_version, "previous": old_ver, "restart_required": backend_changed,
+            return {"version": new_version, "previous": old_ver, "restart_required": True if FROZEN else backend_changed,
                     "backend_changed": backend_changed}
         finally:
             rmtree_force(staging)
