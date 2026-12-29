@@ -515,8 +515,32 @@ class App:
             raise LauncherError("引擎正在启动，请稍候片刻再打开浏览器", "NOT_READY")
         if not info.get("serving"):
             raise LauncherError("引擎尚未启动，请先启动引擎再打开浏览器", "NOT_RUNNING")
+        # 等内核 /v1/models 报告模型已就绪再开浏览器，避免页面刚打开时模型尚未注册导致
+        # 控制台发出缺少 model 字段的请求（内核报 "model is required"）。
+        opener = build_local_opener()
+        deadline = time.time() + 8.0
+        loaded = False
+        while time.time() < deadline:
+            try:
+                req = urllib.request.Request(f"{info['base']}/v1/models")
+                with opener.open(req, timeout=1.0) as resp:
+                    data = json.loads(resp.read(262144).decode("utf-8", "replace"))
+                items = data.get("data") if isinstance(data, dict) else None
+                if isinstance(items, list) and any(
+                    isinstance(m, dict) and ((m.get("status") or {}).get("value") == "loaded")
+                    for m in items
+                ):
+                    loaded = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        if not loaded:
+            raise LauncherError("模型仍在加载中，请等待加载完成后再打开浏览器", "NOT_READY")
         url = info["console"]
-        _open_url(url)
+        # 追加时间戳强制浏览器新开页面并加载最新状态，避免复用旧标签页/缓存中的控制台脚本
+        stamp = int(time.time() * 1000)
+        _open_url(f"{url}?from=launcher&t={stamp}")
         return url
 
     def open_folder(self, target: str) -> str:

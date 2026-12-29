@@ -1,21 +1,12 @@
-MIT License
+Copyright (c) 2026 贵阳市白云区灵感充能数字技术工作室. All rights reserved.
 
-Copyright (c) 2026 JGRFW
+本许可适用于 AICG3D-Basalt 启动器的 UI 界面、启动器程序及其自研源码（下称“本软件”）。
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. 本软件仅供下载学习使用，禁止销售、转让以及仿制。
+2. 未经版权方书面许可，不得将本软件用于商业销售、二次分发、转让，或以复制、修改、仿制等方式制作衍生作品。
+3. 本软件按“现状”（AS IS）提供，不附带任何明示或默示的担保；因使用本软件产生的一切风险与法律责任由使用者自行承担。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+说明：
+- 本软件是 Basalt 本地大模型推理引擎的第三方启动控制台，不是 Basalt 官方产品。
+- Basalt 内核及其源代码、文档、发行包不包含在本许可范围内，其版权归上游作者所有，遵循内核目录中的上游 LICENSE、README.md 与 THIRD_PARTY_LICENSES。
+- 模型权重由用户自行获取，遵循各模型自身的许可证，不随本软件分发。
