@@ -16,8 +16,31 @@ from pathlib import Path
 # 打包成 exe（PyInstaller）后：用户数据与可替换界面放在 exe 同目录（ROOT），
 # 内置只读资源放在一次性解包目录（BUNDLE_DIR = sys._MEIPASS）。
 FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def _frozen_root(exe_dir: Path) -> Path:
+    """确定 exe 模式的运行时根目录。
+
+    默认就是 exe 所在目录；但如果 exe 位于源码仓库的 ``dist/`` 目录下，
+    而上一级目录是完整的控制台目录（有 models/，以及 kernel/、ui/ 或 launcher.py），
+    则使用上一级目录，避免把内核、数据和模型隔离在 dist/ 里导致「扫描不到模型」。
+    """
+    try:
+        if exe_dir.name.lower() == "dist":
+            parent = exe_dir.parent
+            if parent != exe_dir and (parent / "models").is_dir() and (
+                (parent / "kernel").is_dir()
+                or (parent / "launcher.py").is_file()
+                or (parent / "ui" / "index.html").is_file()
+            ):
+                return parent
+    except Exception:
+        pass
+    return exe_dir
+
+
 if FROZEN:
-    ROOT = Path(sys.executable).resolve().parent
+    ROOT = _frozen_root(Path(sys.executable).resolve().parent)
     BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", ROOT))
 else:
     ROOT = Path(__file__).resolve().parent.parent

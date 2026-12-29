@@ -37,6 +37,14 @@
   const basename = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+  // 局部重绘用的签名缓存：签名未变时跳过整块 innerHTML 重建，避免闪烁与动画重启
+  const sigChanged = (state, key, sig) => {
+    if (!state.sigs) state.sigs = {};
+    if (state.sigs[key] === sig) return false;
+    state.sigs[key] = sig;
+    return true;
+  };
+
   // 上下文长度档位（按模型原生上限裁剪后展示给用户选择）
   const CTX_TIERS = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152, 4194304];
   const fmtCtx = (n) => {
@@ -86,6 +94,8 @@
 
   const S = {
     state: null,
+    sigs: {},             // 各区块渲染签名（用于跳过无变化的重绘）
+    jobUi: null,          // 当前任务弹窗的局部更新缓存
     modalKind: null,      // null | 'confirm' | 'job' | 'doctor' | 'library'
     confirm: null,
     agentsOpen: false,
@@ -250,7 +260,8 @@
     renderHeader();
     renderApiBar();
     renderHero();
-    renderMonitor();
+    // 工作监视由遥测定时器刷新；状态事件不再整块重建它（首次渲染除外）
+    if (!S.tele) renderMonitor();
     renderCheck();
     renderUpdates();
     if (S.agentsOpen) {
@@ -368,6 +379,39 @@
     return { cls: 'is-idle', bar: '', width: 0, num: '0', sym: false, msg: '待机 · 点击「启动引擎」开始加载模型', hint: '' };
   }
 
+  // 仅更新加载进度条（不重建 Hero DOM，避免进度刷新时闪烁、动画重启）
+  function syncHeroProgress() {
+    const st = S.state;
+    const root = $('#hero');
+    if (!st || !root) return;
+    const k = st.kernel;
+    const eng = st.engine || {};
+    const engState = !k.installed ? 'stopped' : (eng.state || 'stopped');
+    const pr = heroProgress({ state: engState, percent: eng.percent, since: eng.since });
+    const lb = root.querySelector('.loadbar');
+    if (!lb) return;
+    const lbCls = `loadbar ${pr.cls}`;
+    if (lb.className !== lbCls) lb.className = lbCls;
+    if (lb.dataset.state !== engState) lb.dataset.state = engState;
+    const msg = lb.querySelector('.load-msg');
+    if (msg && msg.textContent !== pr.msg) msg.textContent = pr.msg;
+    const elapsed = lb.querySelector('#load-elapsed');
+    if (elapsed && elapsed.textContent !== pr.hint) elapsed.textContent = pr.hint;
+    const pct = lb.querySelector('.load-pct');
+    const pctKey = pr.num + (pr.sym ? 's' : '');
+    if (pct && pct.dataset.v !== pctKey) {
+      pct.dataset.v = pctKey;
+      pct.innerHTML = pr.sym ? `<b class="sym">${esc(pr.num)}</b>` : `<b>${esc(pr.num)}</b><i>%</i>`;
+    }
+    const track = lb.querySelector('.load-track');
+    if (track) {
+      const trackCls = `progress load-track ${pr.bar}`;
+      if (track.className !== trackCls) track.className = trackCls;
+      const fill = track.querySelector('i');
+      if (fill) fill.style.width = pr.width + '%';
+    }
+  }
+
   function renderHero() {
     const st = S.state;
     const root = $('#hero');
@@ -382,6 +426,14 @@
     const mlist = Array.isArray(ms.models) ? ms.models : [];
     const selName = ms.selected || (mlist[0] ? mlist[0].name : '');
     const running = eng.state === 'running';
+
+    // 结构签名：不包含加载百分比（百分比走 syncHeroProgress 局部更新）
+    const gpuName = doc && doc.gpus && doc.gpus[0] ? doc.gpus[0].name : '';
+    const heroSig = JSON.stringify([
+      k, eng.state, eng.since, eng.port, eng.pid, eng.external, eng.last_error, running,
+      ms, gpuName, busy,
+    ]);
+    if (!sigChanged(S, 'hero', heroSig)) { syncHeroProgress(); return; }
 
     let view;
     let engState = eng.state;
@@ -404,7 +456,6 @@
 
     // 元信息
     const meta = [];
-    const gpuName = doc && doc.gpus && doc.gpus[0] ? doc.gpus[0].name : '';
     if (gpuName) meta.push(`<span>${icon('chip')}${esc(gpuName)}</span>`);
     if (k.installed) meta.push(`<span>${icon('activity')}端口 ${eng.port || 8080}</span>`);
     if (eng.pid) meta.push(`<span>PID ${eng.pid}</span>`);
@@ -462,7 +513,7 @@
     const ctxChanged = !!(selCtx && activeCtx && selCtx !== activeCtx);
     let dockNote = '';
     if (!mlist.length) {
-      dockNote = `<span class="dock-note warn">${icon('alert')}未在 <code>${esc(ms.dir || 'models')}</code> 中发现 .basalt 模型${ms.exists ? '' : '（目录不存在）'}，把模型文件放入该目录后会自动出现</span>`;
+      dockNote = `<span class="dock-note warn">${icon('alert')}未在 <code>${esc(ms.dir || 'models')}</code> 中发现 .basalt 模型${ms.exists ? '' : '（目录不存在）'}，把模型文件放入该目录后会自动出现 <span class="link" data-action="open-settings">修改模型目录 →</span></span>`;
     } else if (transient) {
       dockNote = `<span class="dock-note">${icon('info')}引擎${eng.state === 'starting' ? '正在启动' : '正在加载模型'}，完成后可切换模型与上下文长度</span>`;
     } else if (running && eng.external) {
@@ -890,6 +941,8 @@
     const st = S.state;
     const root = $('#syscheck');
     if (!st || !root) return;
+    const checkSig = JSON.stringify([st.doctor, st.kernel.installed, st.kernel.version, st.kernel.venv_ready, st.kernel.uv]);
+    if (!sigChanged(S, 'check', checkSig)) return;
     const rows = checkRows(st);
     const html = rows.map((r) => {
       const valCls = r.bad ? 'bad' : (r.warnv ? 'warnv' : (r.dim ? 'dim' : ''));
@@ -1093,6 +1146,12 @@
     const st = S.state;
     const root = $('#updates');
     if (!st || !root) return;
+    const updSig = JSON.stringify([
+      st.updates, S.checking.kernel, S.checking.ui, S.busy.kernel, S.busy.ui,
+      st.kernel.installed, st.kernel.version, st.kernel.backup,
+      st.ui.version, st.settings.kernel_repo, st.settings.ui_repo,
+    ]);
+    if (!sigChanged(S, 'updates', updSig)) return;
     const times = [st.updates.kernel && st.updates.kernel.checked_at, st.updates.ui && st.updates.ui.checked_at].filter(Boolean);
     const latest = times.length ? Math.max(...times) : 0;
     const busy = S.checking.kernel || S.checking.ui;
@@ -1354,6 +1413,7 @@
     const st = S.state;
     if (!root || !st) return;
     const api = st.api || {};
+    if (!sigChanged(S, 'api', JSON.stringify(api))) return;
     const port = api.port || 8080;
     const url = api.url || `http://127.0.0.1:${port}/v1`;
     const modelId = api.model || '';
@@ -2033,6 +2093,7 @@
     S.modalKind = null;
     S.job = null;
     S.jobPrevState = null;
+    S.jobUi = null;
     $('#modal-root').innerHTML = '';
     if (S.lib.reopen && kind === 'model_download') {
       S.lib.reopen = false;
@@ -2073,7 +2134,7 @@
       : success ? '全部步骤已完成' : failed ? '任务未完成' : '任务已取消';
 
     const barCls = success ? 'done' : failed ? 'err' : '';
-    const logsText = (j.logs || []).slice(-120).map((l) => esc(l.line)).join('\n');
+    const logsText = (j.logs || []).slice(-120).map((l) => l.line).join('\n');
 
     let resultHtml = '';
     let footHtml = '';
@@ -2116,34 +2177,100 @@
       footHtml = j.cancelable ? `<button class="btn ghost" data-action="job-cancel">取消任务</button>` : '';
     }
 
-    // 保留日志滚动位置：重新渲染后滚到底部
-    $('#modal-root').innerHTML = `
-      <div class="modal-layer" data-layer="job">
-        <div class="modal wide" role="dialog" aria-modal="true">
-          <div class="modal-head">
-            <div class="modal-icon ${iconTone}">${icon(iconName)}</div>
-            <div class="modal-head-text">
-              <h3>${esc(heading)}</h3>
-              <p>${esc(j.title || '')}</p>
+    // 关键：任务进度事件约每 0.12 秒到达一次。弹窗骨架只为该任务创建一次，
+    // 后续只在原 DOM 上更新百分比/进度条/日志，绝不重建遮罩层，避免整屏闪烁。
+    let layer = $('#modal-root .modal-layer[data-layer="job"]');
+    if (!layer || layer.dataset.jobId !== String(j.id) || layer.dataset.jobKind !== String(j.kind)) {
+      $('#modal-root').innerHTML = `
+        <div class="modal-layer" data-layer="job" data-job-id="${esc(j.id)}" data-job-kind="${esc(j.kind)}">
+          <div class="modal wide" role="dialog" aria-modal="true">
+            <div class="modal-head">
+              <div class="modal-icon" id="job-icon"></div>
+              <div class="modal-head-text">
+                <h3 id="job-heading"></h3>
+                <p id="job-title"></p>
+              </div>
+              <button class="modal-close" id="job-close-x" data-action="job-close" title="关闭" hidden>${icon('x')}</button>
             </div>
-            ${finished ? `<button class="modal-close" data-action="job-close" title="关闭">${icon('x')}</button>` : ''}
-          </div>
-          <div class="modal-body">
-            <div class="job-top">
-              <div class="job-percent">${indeterminate ? '···' : pct}<span>${indeterminate ? '' : '%'}</span></div>
-              <div class="job-step">${stepLine}</div>
+            <div class="modal-body">
+              <div class="job-top">
+                <div class="job-percent" id="job-percent"></div>
+                <div class="job-step" id="job-step"></div>
+              </div>
+              <div class="progress" id="job-bar"><i id="job-bar-fill"></i></div>
+              <div class="job-msg" id="job-msg"></div>
+              <div class="job-log" id="job-log"></div>
+              <div id="job-result"></div>
             </div>
-            <div class="progress ${barCls}${indeterminate ? ' indeterminate' : ''}"><i style="width:${pct}%"></i></div>
-            <div class="job-msg">${esc(j.message || '')}</div>
-            <div class="job-log" id="job-log">${logsText}</div>
-            ${resultHtml}
+            <div class="modal-foot" id="job-foot"></div>
           </div>
-          <div class="modal-foot">${footHtml}</div>
-        </div>
-      </div>`;
-    const lg = $('#job-log');
-    if (lg) lg.scrollTop = lg.scrollHeight;
-    bindLayerDismiss();
+        </div>`;
+      S.jobUi = { iconKey: '', heading: null, title: null, finished: null, pct: null, step: null, bar: null, msg: null, logs: null, result: null, foot: null };
+      bindLayerDismiss();
+    }
+    const ui = S.jobUi || (S.jobUi = { iconKey: '', heading: null, title: null, finished: null, pct: null, step: null, bar: null, msg: null, logs: null, result: null, foot: null });
+    const setText = (id, key, val) => {
+      if (ui[key] === val) return;
+      ui[key] = val;
+      const el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+
+    const iconKey = iconName + '|' + iconTone;
+    if (ui.iconKey !== iconKey) {
+      ui.iconKey = iconKey;
+      const ic = document.getElementById('job-icon');
+      if (ic) { ic.className = 'modal-icon ' + iconTone; ic.innerHTML = icon(iconName); }
+    }
+    setText('job-heading', 'heading', heading);
+    setText('job-title', 'title', j.title || '');
+    if (ui.finished !== finished) {
+      ui.finished = finished;
+      const closeX = document.getElementById('job-close-x');
+      if (closeX) closeX.hidden = !finished;
+    }
+    const pctHtml = indeterminate ? '···' : `<b>${pct}</b><span>%</span>`;
+    if (ui.pct !== pctHtml) {
+      ui.pct = pctHtml;
+      const el = document.getElementById('job-percent');
+      if (el) el.innerHTML = pctHtml;
+    }
+    if (ui.step !== stepLine) {
+      ui.step = stepLine;
+      const el = document.getElementById('job-step');
+      if (el) el.innerHTML = stepLine;
+    }
+    const barKey = `${barCls}|${indeterminate ? 'ind' : 'det'}|${pct}`;
+    if (ui.bar !== barKey) {
+      ui.bar = barKey;
+      const bar = document.getElementById('job-bar');
+      if (bar) {
+        const cls = `progress ${barCls}${indeterminate ? ' indeterminate' : ''}`;
+        if (bar.className !== cls) bar.className = cls;
+        const fill = document.getElementById('job-bar-fill');
+        if (fill) fill.style.width = pct + '%';
+      }
+    }
+    setText('job-msg', 'msg', j.message || '');
+    if (ui.logs !== logsText) {
+      const lg = document.getElementById('job-log');
+      if (lg) {
+        const stick = ui.logs === null || (lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 28);
+        lg.textContent = logsText;
+        if (stick) lg.scrollTop = lg.scrollHeight;
+      }
+      ui.logs = logsText;
+    }
+    if (ui.result !== resultHtml) {
+      ui.result = resultHtml;
+      const el = document.getElementById('job-result');
+      if (el) el.innerHTML = resultHtml;
+    }
+    if (ui.foot !== footHtml) {
+      ui.foot = footHtml;
+      const el = document.getElementById('job-foot');
+      if (el) el.innerHTML = footHtml;
+    }
   }
 
   function handleJob(job) {
