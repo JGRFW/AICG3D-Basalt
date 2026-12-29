@@ -24,6 +24,16 @@ def _int(v, default: int = 0) -> int:
         return default
 
 
+def _float(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None
+
+
 def _pct(part: float, whole: float):
     if not whole or whole <= 0:
         return None
@@ -72,6 +82,56 @@ def summarize(slots, metrics: dict | None = None, fallback_context=None) -> dict
     if state == "prefill" and prompt > 0:
         prefill_pct = _pct(min(prefill_done, prompt), prompt)
 
+    live = metrics.get("live") if isinstance(metrics.get("live"), dict) else {}
+    live_state = str(live.get("state") or "")
+    best = metrics.get("best") if isinstance(metrics.get("best"), dict) else {}
+    reqs = metrics.get("requests") if isinstance(metrics.get("requests"), list) else []
+    reqs = [r for r in reqs if isinstance(r, dict)]
+
+    # 解码速度：生成中取实时 tok/s，空闲时取上次请求的 decode_tok_s，再回退到会话最佳
+    decode_tok_s, decode_source = None, ""
+    if state in ("decoding", "generating") or live_state == "generating":
+        cand = _float(live.get("tok_s"))
+        if cand is None:
+            cand = _float(pick.get("tok_s"))
+        if cand is not None and cand > 0:
+            decode_tok_s, decode_source = round(cand, 1), "live"
+    if decode_tok_s is None:
+        for r in reqs:
+            cand = _float(r.get("decode_tok_s"))
+            if cand is not None and cand > 0:
+                decode_tok_s, decode_source = round(cand, 1), "last"
+                break
+    if decode_tok_s is None:
+        bd = best.get("decode") if isinstance(best.get("decode"), dict) else {}
+        cand = _float(bd.get("tok_s"))
+        if cand is not None and cand > 0:
+            decode_tok_s, decode_source = round(cand, 1), "best"
+
+    # 预填充速度：读取提示词中取内核实时均值，否则取最近一次有实际读取的请求（未命中缓存 token ÷ prompt_ms）
+    prefill_tok_s, prefill_source = None, ""
+    if state == "prefill" or live_state == "reading":
+        cand = _float(live.get("prefill_tok_s_mean"))
+        if cand is not None and cand > 0:
+            prefill_tok_s, prefill_source = round(cand, 1), "live"
+    if prefill_tok_s is None:
+        for r in reqs:
+            pm = _float(r.get("prompt_ms"))
+            if pm is None or pm <= 0:
+                continue
+            read_tokens = max(0, _int(r.get("prompt_tokens")) - max(0, _int(r.get("reused"))))
+            if read_tokens <= 0:
+                continue
+            rate = read_tokens / (pm / 1000.0)
+            if rate > 0:
+                prefill_tok_s, prefill_source = round(rate, 1), "last"
+                break
+    if prefill_tok_s is None:
+        bp = best.get("prefill") if isinstance(best.get("prefill"), dict) else {}
+        cand = _float(bp.get("tok_s"))
+        if cand is not None and cand > 0:
+            prefill_tok_s, prefill_source = round(cand, 1), "best"
+
     totals = metrics.get("totals") if isinstance(metrics.get("totals"), dict) else {}
     return {
         "available": True,
@@ -93,6 +153,12 @@ def summarize(slots, metrics: dict | None = None, fallback_context=None) -> dict
             "output": output,
             "read_pct": _pct(read, prompt),
             "cached_pct": _pct(cached, prompt),
+        },
+        "speed": {
+            "decode_tok_s": decode_tok_s,
+            "decode_source": decode_source,
+            "prefill_tok_s": prefill_tok_s,
+            "prefill_source": prefill_source,
         },
         "requests_total": _int(totals.get("requests")) if totals else None,
     }

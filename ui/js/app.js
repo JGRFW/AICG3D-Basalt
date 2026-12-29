@@ -333,7 +333,7 @@
     running: {
       tone: 'ok', badge: '运行中',
       title: '引擎<em>运行中</em>',
-      sub: 'Basalt 服务已就绪。点击「打开浏览器」在网页控制台中对话，或复制上方 API 地址给其它智能体。',
+      sub: 'Basalt 服务已就绪。',
     },
     error: {
       tone: 'danger', badge: '异常退出',
@@ -419,6 +419,46 @@
     }
   }
 
+  // 推理速度紧凑格式：42.5 / 150 / 3.07k / 12.3k
+  function fmtTps(v) {
+    const n = Number(v);
+    if (!isFinite(n) || n < 0) return '—';
+    if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 1 : 2).replace(/\.?0+$/, '') + 'k';
+    return n.toFixed(n >= 100 ? 0 : 1);
+  }
+
+  // 仅更新运行时的解码 / 预填充速度（遥测每 2 秒刷新，不重建 Hero DOM）
+  function syncHeroSpeeds() {
+    const root = $('#hero');
+    if (!root) return;
+    const ctx = S.tele && S.tele.context;
+    const sp = ctx && ctx.available && ctx.speed ? ctx.speed : null;
+    const apply = (sel, val, src, hints) => {
+      const el = root.querySelector(sel);
+      if (!el) return;
+      const n = val === null || val === undefined || !isFinite(Number(val)) || Number(val) < 0 ? null : Number(val);
+      const txt = n === null ? '—' : fmtTps(n);
+      const b = el.querySelector('[data-val]');
+      if (b && b.textContent !== txt) b.textContent = txt;
+      el.classList.toggle('is-live', !!sp && src === 'live' && n !== null);
+      el.classList.toggle('is-empty', n === null);
+      el.title = !sp ? '等待遥测数据'
+        : src === 'live' ? hints.live : src === 'last' ? hints.last : src === 'best' ? hints.best : hints.none;
+    };
+    apply('#hero-speed-decode', sp && sp.decode_tok_s, sp && sp.decode_source, {
+      live: '实时解码速度（最近采样窗口内的生成速率）',
+      last: '上次请求的解码速度',
+      best: '本次会话最佳解码速度',
+      none: '引擎运行中，等待推理请求',
+    });
+    apply('#hero-speed-prefill', sp && sp.prefill_tok_s, sp && sp.prefill_source, {
+      live: '实时预填充速度（正在读取提示词）',
+      last: '最近一次请求的预填充速度（未命中缓存 token ÷ 预填充耗时）',
+      best: '本次会话最佳预填充速度',
+      none: '引擎运行中，等待推理请求',
+    });
+  }
+
   function renderHero() {
     const st = S.state;
     const root = $('#hero');
@@ -440,7 +480,7 @@
       k, eng.state, eng.since, eng.port, eng.pid, eng.external, eng.last_error, running,
       ms, gpuName, busy,
     ]);
-    if (!sigChanged(S, 'hero', heroSig)) { syncHeroProgress(); return; }
+    if (!sigChanged(S, 'hero', heroSig)) { syncHeroProgress(); syncHeroSpeeds(); return; }
 
     let view;
     let engState = eng.state;
@@ -605,6 +645,23 @@
         <div class="hero-copy">
           <h2 class="hero-title">${view.title}</h2>
           <p class="hero-sub">${view.sub}</p>
+          ${running ? `
+          <div class="hero-speeds" aria-label="推理速度">
+            <div class="hero-speed" id="hero-speed-decode">
+              <span class="hs-ico">${icon('activity')}</span>
+              <span class="hs-body">
+                <span class="hs-label">解码速度</span>
+                <span class="hs-val"><b data-val>—</b><em>tok/s</em></span>
+              </span>
+            </div>
+            <div class="hero-speed" id="hero-speed-prefill">
+              <span class="hs-ico">${icon('bolt')}</span>
+              <span class="hs-body">
+                <span class="hs-label">预填充速度</span>
+                <span class="hs-val"><b data-val>—</b><em>tok/s</em></span>
+              </span>
+            </div>
+          </div>` : ''}
           <div class="hero-meta">${meta.join('')}</div>
         </div>
         ${coreSvg(engState)}
@@ -619,6 +676,7 @@
         try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
       }
     }
+    syncHeroSpeeds();
   }
 
   // ------------------------------------------------------------------ 工作监视（遥测面板）
@@ -921,6 +979,7 @@
     } catch (e) {
       S.teleErr = true;
     }
+    syncHeroSpeeds();
     renderMonitor();
   }
 
@@ -1213,14 +1272,14 @@
             <span class="ub-repo" title="${esc(sub)} · ${esc(repo || '未配置仓库')}">${esc(sub)} · ${esc(repo || '未配置仓库')}</span>
           </div>
           <div class="ub-desc ${descCls}">${desc}</div>
-        </div>
-        <div class="ub-side">
-          <div class="ub-vers">
-            <div class="ver-box"><span>当前</span><b>${esc(curText)}</b></div>
-            ${icon('arrow', 'ver-arrow')}
-            <div class="ver-box next${nextDim ? ' dim' : ''}"><span>最新</span><b>${esc(nextText)}</b></div>
+          <div class="ub-side">
+            <div class="ub-vers">
+              <div class="ver-box"><span>当前</span><b>${esc(curText)}</b></div>
+              ${icon('arrow', 'ver-arrow')}
+              <div class="ver-box next${nextDim ? ' dim' : ''}"><span>最新</span><b>${esc(nextText)}</b></div>
+            </div>
+            <div class="ub-actions">${buttons.join('')}${extra.length ? `<span class="ub-links">${extra.join('')}</span>` : ''}</div>
           </div>
-          <div class="ub-actions">${buttons.join('')}${extra.length ? `<span class="ub-links">${extra.join('')}</span>` : ''}</div>
         </div>
       </div>`;
   }
