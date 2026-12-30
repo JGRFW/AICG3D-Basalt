@@ -77,6 +77,25 @@ class WindowApi:
             pass
         return True
 
+    def choose_folder(self, current: str = ""):
+        """打开原生文件夹选择框，返回所选目录（取消返回空字符串）。"""
+        if not self._win:
+            return ""
+        try:
+            import webview  # type: ignore
+
+            start = str(current or "")
+            if not os.path.isdir(start):
+                start = ""
+            result = self._win.create_file_dialog(webview.FileDialog.FOLDER, directory=start)
+            if not result:
+                return ""
+            if isinstance(result, (list, tuple)):
+                return str(result[0]) if result else ""
+            return str(result)
+        except Exception:
+            return ""
+
     def win_resize(self, edge: str = "s"):
         """进入 Windows 原生窗口缩放循环（无边框窗口拖拽四边/四角缩放）。"""
         if os.name != "nt" or not self._win:

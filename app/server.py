@@ -197,7 +197,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
 
             if path == "/api/engine/start":
                 eng = app.start_engine(body.get("model"), body.get("max_context"),
-                                       body.get("gpu"), body.get("gpu_mode"), body.get("gpu_share"))
+                                       body.get("gpu"), body.get("gpu_mode"), body.get("gpu_share"),
+                                       body.get("perf"))
                 self._json({"ok": True, "engine": eng})
             elif path == "/api/engine/stop":
                 eng = app.engine.stop()
@@ -205,7 +206,8 @@ class LauncherHandler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "engine": eng})
             elif path == "/api/engine/restart":
                 eng = app.restart_engine(body.get("model"), body.get("max_context"),
-                                         body.get("gpu"), body.get("gpu_mode"), body.get("gpu_share"))
+                                         body.get("gpu"), body.get("gpu_mode"), body.get("gpu_share"),
+                                         body.get("perf"))
                 self._json({"ok": True, "engine": eng})
             elif path == "/api/model/select":
                 scan = app.select_model(str(body.get("name") or ""))
@@ -216,6 +218,12 @@ class LauncherHandler(BaseHTTPRequestHandler):
             elif path == "/api/model/gpu":
                 scan = app.select_gpu(str(body.get("name") or ""), body.get("gpu"),
                                       body.get("gpu_mode"), body.get("gpu_share"))
+                self._json({"ok": True, "models": scan})
+            elif path == "/api/model/perf":
+                scan = app.select_perf(str(body.get("name") or ""), body.get("profile"),
+                                       body.get("kv"), body.get("ple_io"), body.get("spec"),
+                                       body.get("drafter"), body.get("max_running"),
+                                       body.get("conv_cache_mib"))
                 self._json({"ok": True, "models": scan})
             elif path == "/api/engine/open-browser":
                 self._json({"ok": True, "url": app.open_browser()})

@@ -45,7 +45,10 @@
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2.6 20.4 7.4v9.2L12 21.4 3.6 16.6V7.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M3.6 7.4 12 12.2l8.4-4.8M12 12.2v9.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 2.6 5.4 13.4h5.3l-1 8 7.9-11h-5.3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+<symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.2 13.8 9l5.8 1.8-5.8 1.8L12 18.4l-1.8-5.8L4.4 10.8 10.2 9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M18.6 16.2v3.4M16.9 17.9h3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M5 7h8M17 7h2M5 12h2M11 12h8M5 17h10M19 17h0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="15" cy="7" r="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="12" r="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17" cy="17" r="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
   <symbol id="i-temp" viewBox="0 0 24 24"><path d="M10 4.6a2 2 0 1 1 4 0v8a4 4 0 1 1-4 0z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="16.6" r="1.5" fill="currentColor"/><path d="M12 8v6.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.3V12l3.1 1.9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-mem" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10.4v3.2M12 10.4v3.2M16 10.4v3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 4.6v2.4M12 4.6v2.4M17 4.6v2.4M7 17v2.4M12 17v2.4M17 17v2.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.5 21 8.2 12 12.9 3 8.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M3 12.2l9 4.7 9-4.7M3 16.2l9 4.7 9-4.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
   <symbol id="i-library" viewBox="0 0 24 24"><rect x="4" y="4.6" width="4" height="14.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="10" y="4.6" width="4" height="14.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m15.9 6.6 3.2-.9 3 13.5-3.5.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
@@ -94,6 +97,14 @@
           </button>
           <div class="agent-menu" id="agent-menu" hidden></div>
         </div>
+        <label class="idle-ctl" id="idle-ctl" title="引擎连续空闲超过设定时间后自动停止，释放显存与内存">
+          <svg><use href="#i-clock"/></svg>
+          <span class="idle-label">空闲卸载</span>
+          <span class="idle-select-wrap">
+            <select id="idle-select" aria-label="空闲自动卸载时间"></select>
+            <svg class="idle-chev"><use href="#i-chev"/></svg>
+          </span>
+        </label>
       </nav>
       <div class="topbar-right">
         <div class="version-chips">
@@ -106,12 +117,14 @@
       </div>
     </header>
 
-    <!-- API 接入条：当前 OpenAI 兼容端点，可复制给其他智能体 -->
-    <section class="api-bar" id="api-bar" aria-live="polite"></section>
-
     <main class="grid">
       <section class="card hero" id="hero" aria-live="polite"></section>
-      <section class="card monitor" id="monitor"></section>
+      <section class="card monitor" id="monitor">
+        <div class="mon-track" id="mon-track"></div>
+        <!-- API 接入面板：停靠在监视卡片下方，复用原本留白区域 -->
+        <section class="api-bar" id="api-bar" aria-live="polite"></section>
+        <div class="mon-foot" id="mon-foot"></div>
+      </section>
       <section class="card syscheck" id="syscheck"></section>
       <section class="card updates" id="updates"></section>
       <section class="card logs" id="logs"></section>
@@ -167,6 +180,14 @@
         <span class="field-hint">打开启动器后自动检查内核与界面是否有新版本</span>
       </span>
       <input type="checkbox" name="auto_check_updates" class="switch">
+    </label>
+
+    <div class="form-section">引擎</div>
+
+    <label class="field">
+      <span class="field-label">空闲自动卸载 <em>分钟</em></span>
+      <input type="number" name="idle_unload_minutes" min="0" max="10080" step="1" placeholder="0">
+      <span class="field-hint">引擎持续无请求、空闲超过设定分钟数后自动停止，释放显存与内存；填 <code>0</code> 表示关闭。例如 2、30、60、120。</span>
     </label>
 
     <div class="form-section">模型库</div>

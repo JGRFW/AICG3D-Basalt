@@ -53,6 +53,59 @@ class App:
         self._restarting = False
         self.attached = False
         self.engine.on_change = self._engine_event
+        self._idle_stop = threading.Event()
+        self._idle_seen_requests: int | None = None
+        self._idle_since: float | None = None
+        threading.Thread(target=self._idle_watch_loop, name="idle-watch", daemon=True).start()
+
+    # ------------------------------------------------------------ 空闲自动卸载
+
+    def _idle_watch_loop(self) -> None:
+        """引擎连续空闲超过设定分钟数后自动停止，释放显存与内存。"""
+        while not self._idle_stop.wait(5.0):
+            try:
+                minutes = self.settings.idle_unload_minutes
+                eng = self.engine.snapshot()
+                running = (bool(eng.get("running")) and str(eng.get("state") or "") == "running"
+                           and not eng.get("external"))
+                if minutes <= 0 or not running:
+                    self._idle_since = None
+                    self._idle_seen_requests = None
+                    continue
+                port = int(eng.get("port") or 0)
+                if not port:
+                    continue
+                ctx = probe_context(port, timeout=0.8)
+                if not ctx.get("available"):
+                    continue
+                total = ctx.get("requests_total")
+                processing = bool(ctx.get("processing")) or str(ctx.get("state") or "") in (
+                    "prefill", "decoding", "generating")
+                now = time.time()
+                new_request = (total is not None and self._idle_seen_requests is not None
+                               and total != self._idle_seen_requests)
+                if total is not None:
+                    self._idle_seen_requests = total
+                if processing or new_request:
+                    self._idle_since = now
+                    continue
+                if self._idle_since is None:
+                    self._idle_since = now
+                    continue
+                if now - self._idle_since >= minutes * 60:
+                    fresh = self.engine.snapshot()
+                    if str(fresh.get("state") or "") != "running" or fresh.get("external"):
+                        continue
+                    self.engine.log(f"引擎已连续空闲 {minutes} 分钟，自动停止以释放显存 / 内存", "launcher")
+                    try:
+                        self.engine.stop()
+                    except LauncherError:
+                        pass
+                    self._idle_since = None
+                    self._idle_seen_requests = None
+                    self.publish_state()
+            except Exception:  # noqa: BLE001
+                pass
 
     @staticmethod
     def _cleanup_staging() -> None:
@@ -308,6 +361,13 @@ class App:
         self.publish_state()
         return scan
 
+    def select_perf(self, name: str, profile: str, kv=None, ple_io=None, spec=None,
+                    drafter=None, max_running=None, conv_cache_mib=None) -> dict:
+        """记住所选模型的性能加速配置（启动/重启时写入 basalt_config.json）。"""
+        scan = self.kernel.select_perf(name, profile, kv, ple_io, spec, drafter, max_running, conv_cache_mib)
+        self.publish_state()
+        return scan
+
     def context_sample(self, eng: dict | None = None) -> dict:
         """工作监视用的上下文占用与读取占比（内核 /slots + /metrics，1.5 秒缓存）。"""
         if eng is None:
@@ -340,29 +400,35 @@ class App:
         sample["context"] = self.context_sample(eng)
         return sample
 
-    def start_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
-        """按所选模型、上下文长度与显卡协同配置启动引擎：先记住选择并写入配置，再拉起 Basalt 服务。"""
+    def start_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None,
+                     gpu_share=None, perf=None) -> dict:
+        """按所选模型、上下文长度、显卡协同与性能加速配置启动引擎：先记住选择并写入配置，再拉起 Basalt 服务。"""
         model = (model or "").strip()
+        perf_arg = perf if isinstance(perf, dict) else None
         if model:
             self.kernel.select_model(model)
             if gpu is not None:
                 self.kernel.select_gpu(model, gpu, gpu_mode, gpu_share)
-            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
-        elif max_context is not None or gpu is not None:
-            # 未带模型时按当前所选模型写入上下文长度 / 显卡配置
+            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode,
+                                               gpu_share=gpu_share, perf=perf_arg)
+        elif max_context is not None or gpu is not None or perf_arg is not None:
+            # 未带模型时按当前所选模型写入上下文长度 / 显卡配置 / 性能配置
             selected = self.kernel.scan_models().get("selected") or ""
             if selected:
                 if gpu is not None:
                     self.kernel.select_gpu(selected, gpu, gpu_mode, gpu_share)
-                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
+                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode,
+                                                   gpu_share=gpu_share, perf=perf_arg)
         eng = self.engine.start()
         self.publish_state()
         return eng
 
-    def restart_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
-        """重启引擎；带模型/上下文/显卡参数时先停止、写入所选配置，再重新启动。"""
+    def restart_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None,
+                       gpu_share=None, perf=None) -> dict:
+        """重启引擎；带模型/上下文/显卡/加速参数时先停止、写入所选配置，再重新启动。"""
         model = (model or "").strip()
-        if not model and max_context is None and gpu is None:
+        perf_arg = perf if isinstance(perf, dict) else None
+        if not model and max_context is None and gpu is None and perf_arg is None:
             eng = self.engine.restart()
             self.publish_state()
             return eng
@@ -378,13 +444,15 @@ class App:
             self.kernel.select_model(model)
             if gpu is not None:
                 self.kernel.select_gpu(model, gpu, gpu_mode, gpu_share)
-            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
-        elif max_context is not None or gpu is not None:
+            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode,
+                                               gpu_share=gpu_share, perf=perf_arg)
+        elif max_context is not None or gpu is not None or perf_arg is not None:
             selected = self.kernel.scan_models().get("selected") or ""
             if selected:
                 if gpu is not None:
                     self.kernel.select_gpu(selected, gpu, gpu_mode, gpu_share)
-                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
+                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode,
+                                                   gpu_share=gpu_share, perf=perf_arg)
         time.sleep(0.3)
         eng = self.engine.start()
         self.publish_state()
@@ -501,6 +569,10 @@ class App:
     # ------------------------------------------------------------ 生命周期
 
     def shutdown(self) -> None:
+        try:
+            self._idle_stop.set()
+        except Exception:
+            pass
         try:
             self.engine.shutdown()
         except Exception:

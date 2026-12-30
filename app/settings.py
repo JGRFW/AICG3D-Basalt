@@ -27,10 +27,23 @@ DEFAULTS = {
     "config_path": "kernel/basalt_config.json",
     # uv.exe 路径（留空自动探测）
     "uv_path": "",
+    # 引擎空闲自动卸载：连续无请求超过该分钟数后自动停止引擎释放显存/内存，0=关闭
+    "idle_unload_minutes": 0,
 }
 
 _STR_KEYS = ("ui_repo", "kernel_repo", "github_proxy", "github_token", "kernel_dir", "models_dir", "config_path",
              "uv_path")
+
+
+def _norm_minutes(value) -> int:
+    """空闲卸载分钟数：0 表示关闭，限制在 0–10080 分钟（7 天）。"""
+    try:
+        if isinstance(value, bool):
+            return 0
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(10080, n))
 
 
 class Settings:
@@ -47,6 +60,7 @@ class Settings:
         for bk in ("auto_check_updates", "hf_mirror"):
             if isinstance(raw.get(bk), bool):
                 self._data[bk] = raw[bk]
+        self._data["idle_unload_minutes"] = _norm_minutes(raw.get("idle_unload_minutes"))
 
     def save(self) -> None:
         write_json(SETTINGS_FILE, self._data)
@@ -83,6 +97,11 @@ class Settings:
                     if self._data[bk] != payload[bk]:
                         self._data[bk] = payload[bk]
                         changed = True
+            if "idle_unload_minutes" in payload:
+                val = _norm_minutes(payload.get("idle_unload_minutes"))
+                if self._data.get("idle_unload_minutes") != val:
+                    self._data["idle_unload_minutes"] = val
+                    changed = True
         if changed:
             self.save()
         return self.public()
@@ -97,6 +116,11 @@ class Settings:
             return p.resolve()
         except Exception:
             return p
+
+    @property
+    def idle_unload_minutes(self) -> int:
+        with self._lock:
+            return _norm_minutes(self._data.get("idle_unload_minutes"))
 
     @property
     def kernel_dir(self) -> Path:

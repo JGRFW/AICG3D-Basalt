@@ -88,9 +88,11 @@
     ms && ms.dir, ms && ms.exists, ms && ms.selected, ms && ms.active, ms && ms.active_alias,
     ms && ms.selected_context, ms && ms.active_context, ms && ms.selected_max_context,
     ms && ms.active_gpu, ms && ms.active_gpu_all, ms && ms.active_gpu_mode, ms && ms.active_gpu_share,
+    ms && ms.active_perf,
     ms && !!ms.configured_ok,
     ((ms && ms.models) || []).map((m) => [m.name, m.size, m.mtime, m.active ? 1 : 0, m.max_context || 0, m.context || 0,
-      (m.gpu || []).join(','), m.gpu_all ? 1 : 0, m.gpu_mode || '', m.gpu_share || '']),
+      (m.gpu || []).join(','), m.gpu_all ? 1 : 0, m.gpu_mode || '', m.gpu_share || '',
+      m.perf || null, m.perf_caps || null]),
   ]);
 
   // ------------------------------------------------------------------ 多显卡协同
@@ -135,6 +137,43 @@
     const n = (list || []).length;
     if (n <= 1) return '单卡';
     return `${n} 卡 ${((GPU_MODE_INFO[mode] || {}).short || mode || '协同')}`;
+  };
+
+  // ------------------------------------------------------------------ 性能加速
+
+  const PERF_PROFILE_INFO = {
+    smart: { label: '智能', short: '智能', icon: 'spark', hint: '推荐方案：KV 量化释放显存、内存表加速预填充，兼顾速度与上下文' },
+    fast: { label: '极速', short: '极速', icon: 'bolt', hint: '低延迟优先：更小上下文 + KV 量化，日常对话响应更快' },
+    long: { label: '长文本', short: '长文本', icon: 'layers', hint: '长上下文优先：更大上下文 + NVFP4 KV，适合长文档与长对话' },
+    custom: { label: '自定义', short: '自定义', icon: 'sliders', hint: '手动调优：按模型能力控制 KV、预填充、推测解码、并发与会话缓存' },
+  };
+  const PERF_KV_LABELS = {
+    auto: '自动（内核默认）', fp16: 'FP16（原精度）', fp8: 'FP8',
+    int8: 'INT8（推荐）', nvfp4: 'NVFP4（更省显存）',
+  };
+  const PERF_PLE_LABELS = { auto: '自动（内核默认）', direct: '直读（省内存）', ram: '内存表加速（更快）' };
+  const PERF_SPEC_LABELS = { auto: '自动（内核默认）', off: '关闭（省显存）' };
+  const PERF_DRAFTER_LABELS = { auto: '自动选择', dmtp: 'DMTP（MTP + 块草稿）', dflash2: 'DFlash2（块草稿）', mtp: 'MTP（单标记草稿）' };
+  const PERF_BOOL_LABELS = { 1: '1 路（默认）', 2: '2 路并发', 4: '4 路并发' };
+
+  const perfConfigOf = (m) => {
+    const fallback = {
+      profile: 'smart', kv: 'auto', ple_io: 'auto', spec: 'auto', drafter: 'auto',
+      max_running: 1, conv_cache_mib: 0, target_context: null, inherited: true,
+    };
+    const p = m && m.perf && typeof m.perf === 'object' ? m.perf : null;
+    return p ? Object.assign({}, fallback, p) : fallback;
+  };
+  const perfCapsOf = (m) => {
+    const c = m && m.perf_caps && typeof m.perf_caps === 'object' ? m.perf_caps : null;
+    return c || { family: 'generic', label: '通用模型', kv: ['auto'], ple_io: [], drafter: [], max_running: [1], conv_cache: [0, 1024, 2048, 4096] };
+  };
+  const perfCtxText = (n) => (n ? fmtCtx(Number(n)) : '—');
+  const perfCapsText = (n) => {
+    n = Number(n) || 0;
+    if (!n) return '关闭';
+    if (n >= 1024) return `${Math.round(n / 1024)}G`;
+    return `${n}M`;
   };
   const libFmtNum = (n) => {
     n = Number(n) || 0;
@@ -337,9 +376,63 @@
 
   // ------------------------------------------------------------------ 顶栏
 
+  const IDLE_PRESETS = [0, 2, 5, 10, 30, 60, 120];
+  const fmtIdleMinutes = (m) => (m >= 60 && m % 60 === 0) ? `${m / 60} 小时` : `${m} 分钟`;
+
+  function renderIdleControl() {
+    const sel = $('#idle-select');
+    if (!sel || !S.state) return;
+    const raw = S.state.settings ? S.state.settings.idle_unload_minutes : 0;
+    const cur = Math.max(0, Math.min(10080, parseInt(raw, 10) || 0));
+    const opts = IDLE_PRESETS.slice();
+    if (!opts.includes(cur)) { opts.push(cur); opts.sort((a, b) => a - b); }
+    const sig = opts.join(',') + '|' + cur;
+    if (sel.dataset.sig !== sig) {
+      sel.innerHTML = opts.map((v) => `<option value="${v}">${v === 0 ? '关闭' : fmtIdleMinutes(v)}</option>`).join('')
+        + '<option value="custom">自定义…</option>';
+      sel.dataset.sig = sig;
+      sel.value = String(cur);
+    } else if (document.activeElement !== sel) {
+      sel.value = String(cur);
+    }
+    const ctl = $('#idle-ctl');
+    if (ctl) {
+      ctl.classList.toggle('is-on', cur > 0);
+      ctl.title = cur > 0
+        ? `引擎连续空闲 ${fmtIdleMinutes(cur)} 后自动停止，释放显存与内存`
+        : '空闲自动卸载已关闭；选择时间后引擎空闲超时会自动停止并释放显存与内存';
+    }
+  }
+
+  async function onIdleSelect(value) {
+    if (value === 'custom') {
+      const cur = Math.max(0, Math.min(10080, parseInt(S.state && S.state.settings ? S.state.settings.idle_unload_minutes : 0, 10) || 0));
+      const sel = $('#idle-select');
+      if (sel) { sel.blur(); sel.value = String(cur); }
+      renderIdleControl();
+      openDrawer();
+      const inp = document.querySelector('#settings-form input[name="idle_unload_minutes"]');
+      if (inp) { inp.focus(); inp.select(); }
+      return;
+    }
+    const minutes = Math.max(0, Math.min(10080, parseInt(value, 10) || 0));
+    try {
+      const r = await api('/api/settings', { idle_unload_minutes: minutes });
+      if (S.state && r.settings) S.state.settings = r.settings;
+      renderHeader();
+      toast(minutes > 0
+        ? `已开启空闲自动卸载：连续空闲 ${fmtIdleMinutes(minutes)} 后自动停止引擎`
+        : '已关闭空闲自动卸载', 'success', { duration: 3600 });
+    } catch (e) {
+      toast('保存空闲卸载设置失败：' + esc(e.message), 'error', { duration: 4500 });
+      renderIdleControl();
+    }
+  }
+
   function renderHeader() {
     const st = S.state;
     if (!st) return;
+    renderIdleControl();
     const vu = $('#ver-ui');
     const vk = $('#ver-kernel');
     if (vu) vu.textContent = 'v' + st.ui.version;
@@ -649,6 +742,49 @@
           ${gpuHint}
         </div>`;
 
+    // 性能加速（KV 量化 / 上下文规划 / 预填充内存表 / 推测解码 / 并发 / 会话缓存）
+    const selPerf = perfConfigOf(selModel);
+    const perfCaps = perfCapsOf(selModel);
+    const perfProfile = PERF_PROFILE_INFO[selPerf.profile] ? selPerf.profile : 'smart';
+    const perfInfo = PERF_PROFILE_INFO[perfProfile] || PERF_PROFILE_INFO.smart;
+    const perfDisabled = selLocked || !selModel;
+    const perfProfileBtn = (key) => {
+      const info = PERF_PROFILE_INFO[key];
+      const on = perfProfile === key;
+      return `<button type="button" class="perf-mode${on ? ' is-on' : ''}" data-action="perf-profile" data-profile="${key}"
+        aria-pressed="${on}"${perfDisabled ? ' disabled' : ''} title="${esc(info.hint)}（点击应用并更新推荐上下文）">
+        ${icon(info.icon)}<span>${esc(info.label)}</span></button>`;
+    };
+    const perfModesHTML = ['smart', 'fast', 'long'].map(perfProfileBtn).join('');
+    const perfSummaryItems = [];
+    const kvLabel = selPerf.kv === 'auto' ? '自动' : String(selPerf.kv || 'auto').toUpperCase();
+    perfSummaryItems.push(`<span class="perf-chip" title="KV Cache 精度：${esc(PERF_KV_LABELS[selPerf.kv] || selPerf.kv)}"><i>KV</i><b>${esc(kvLabel)}</b></span>`);
+    const recCtx = selPerf.target_context ? Number(selPerf.target_context) : 0;
+    const needCtxTip = !!(selCtx && recCtx && selCtx > recCtx * 2 && perfProfile !== 'custom');
+    perfSummaryItems.push(`<span class="perf-chip${needCtxTip ? ' is-warn' : ''}" title="${needCtxTip ? `当前 ${fmtCtx(selCtx)} 偏大；模式推荐 ${fmtCtx(recCtx)}，点击模式按钮可应用` : '启动时使用的上下文长度'}"><i>上下文</i><b>${selCtx ? fmtCtx(selCtx) : '—'}</b>${needCtxTip ? `<em>建议 ${fmtCtx(recCtx)}</em>` : ''}</span>`);
+    if (selPerf.ple_io && selPerf.ple_io !== 'auto') {
+      perfSummaryItems.push(`<span class="perf-chip${selPerf.ple_io === 'ram' ? ' is-on' : ''}" title="${selPerf.ple_io === 'ram' ? 'n-gram 表常驻内存，预填充读取更快' : 'n-gram 表按需直读，节省内存'}"><i>内存表</i><b>${selPerf.ple_io === 'ram' ? 'RAM' : '直读'}</b></span>`);
+    }
+    if (selPerf.spec) {
+      perfSummaryItems.push(`<span class="perf-chip${selPerf.spec === 'off' ? '' : ' is-on'}" title="推测解码：内核自动选择 MTP / DFlash2 草稿以提升解码速度"><i>推测</i><b>${selPerf.spec === 'off' ? '关闭' : '自动'}</b></span>`);
+    }
+    if (Number(selPerf.max_running) > 1) {
+      perfSummaryItems.push(`<span class="perf-chip is-on" title="并发槽位：同时处理多个请求"><i>并发</i><b>${selPerf.max_running} 路</b></span>`);
+    }
+    if (Number(selPerf.conv_cache_mib) > 0) {
+      perfSummaryItems.push(`<span class="perf-chip is-on" title="RAM 会话缓存：继续对话时减少重复预填充"><i>会话缓存</i><b>${perfCapsText(selPerf.conv_cache_mib)}</b></span>`);
+    }
+    if (!selModel) perfSummaryItems.push('<span class="perf-chip muted">选择模型后配置加速</span>');
+    const perfDock = `
+        <div class="dock-perf">
+          <div class="perf-head">
+            <span class="dock-flabel" title="${esc(perfInfo.hint)}">${icon('bolt')}性能加速 <em>${esc(perfInfo.label)}${perfCaps.family !== 'generic' ? ` · ${esc(perfCaps.label)}` : ''}</em></span>
+            <div class="perf-modes" role="group" aria-label="性能加速模式">${perfModesHTML}</div>
+            <button type="button" class="perf-adv${perfProfile === 'custom' ? ' is-on' : ''}" data-action="open-perf"${perfDisabled ? ' disabled' : ''} title="手动调整 KV、预填充、推测解码、并发与会话缓存">${icon('sliders')}高级调优</button>
+          </div>
+          <div class="perf-summary" aria-label="当前加速配置">${perfSummaryItems.join('')}</div>
+        </div>`;
+
     const activeName = ms.active_alias || basename(ms.active || '');
     const activeCtx = ms.active_context ? Number(ms.active_context) : null;
     const ctxChanged = !!(selCtx && activeCtx && selCtx !== activeCtx);
@@ -661,17 +797,20 @@
     );
     const activeGpuLabel = gpuLabel(activeGpuState.gpus, activeGpuState.mode);
     const selectedGpuLabel = gpuLabel(selGpuList, selGpuMode);
+    const activePerf = ms.active_perf || { kv: 'auto', ple_io: 'auto', spec: 'auto', drafter: 'auto', max_running: 1, conv_cache_mib: 0 };
+    const perfChanged = running && !eng.external && ['kv', 'ple_io', 'spec', 'drafter', 'max_running', 'conv_cache_mib']
+      .some((key) => String(activePerf[key] === undefined ? '' : activePerf[key]) !== String(selPerf[key] === undefined ? '' : selPerf[key]));
     let dockNote = '';
     if (!mlist.length) {
-      dockNote = `<span class="dock-note warn">${icon('alert')}未在 <code>${esc(ms.dir || 'models')}</code> 中发现 .basalt 模型${ms.exists ? '' : '（目录不存在）'}，把模型文件放入该目录后会自动出现 <span class="link" data-action="open-settings">修改模型目录 →</span></span>`;
+      dockNote = `<span class="dock-note warn">${icon('alert')}未在 <code>${esc(ms.dir || 'models')}</code> 中发现 .basalt 模型${ms.exists ? '' : '（目录不存在）'}，把模型文件放入该目录后会自动出现 <span class="link" data-action="choose-models-dir">选择模型目录 →</span></span>`;
     } else if (transient) {
       dockNote = `<span class="dock-note">${icon('info')}引擎${eng.state === 'starting' ? '正在启动' : '正在加载模型'}，完成后可切换模型与上下文长度</span>`;
     } else if (running && eng.external) {
       dockNote = `<span class="dock-note">${icon('info')}检测到外部启动的服务正在运行，启动器无法切换其模型</span>`;
-    } else if (running && ms.active && (ms.active !== selName || ctxChanged || gpuChanged)) {
-      dockNote = `<span class="dock-note accent">${icon('info')}当前运行 <b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : ''}${activeGpuState.gpus.length > 1 ? ` · 显卡 <b>${esc(activeGpuLabel)}</b>` : ''}，点击「重启」切换为所选配置</span>`;
+    } else if (running && ms.active && (ms.active !== selName || ctxChanged || gpuChanged || perfChanged)) {
+      dockNote = `<span class="dock-note accent">${icon('info')}当前运行 <b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : ''}${activeGpuState.gpus.length > 1 ? ` · 显卡 <b>${esc(activeGpuLabel)}</b>` : ''} · 加速 <b>${esc(perfInfo.label)}</b>，点击「重启」切换为所选配置</span>`;
     } else if (running && ms.active) {
-      dockNote = `<span class="dock-note ok">${icon('check')}当前运行：<b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : (selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : '')}${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''}</span>`;
+      dockNote = `<span class="dock-note ok">${icon('check')}当前运行：<b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : (selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : '')}${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''} · 加速 <b>${esc(perfInfo.label)}</b></span>`;
     } else if (selModel && (ms.active !== selName || ctxChanged)) {
       dockNote = `<span class="dock-note">${icon('info')}启动引擎时将加载 <b>${esc(selModel.label)}</b>${selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : ''}${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''}</span>`;
     } else if (selModel && selCtx) {
@@ -682,9 +821,9 @@
         <div class="dock-head">
           <span class="dock-title">${icon('cube')}启动配置</span>
           <span class="dock-tools">
-            <span class="dock-meta" title="${esc(ms.dir || '')}">${mlist.length ? `<b>${mlist.length}</b> 个 · ${esc(ms.dir || 'models')}` : esc(ms.dir || 'models')}</span>
+            <span class="dock-meta" data-action="choose-models-dir" title="点击选择模型目录：${esc(ms.dir || '')}">${mlist.length ? `<b>${mlist.length}</b> 个 · ${esc(ms.dir || 'models')}` : esc(ms.dir || 'models')}</span>
             <button class="icon-btn" data-action="refresh-models" title="重新扫描模型目录"${busy ? ' disabled' : ''}>${icon('refresh')}</button>
-            <button class="icon-btn" data-action="open-folder" data-target="models" title="打开模型目录">${icon('folder')}</button>
+            <button class="icon-btn" data-action="choose-models-dir" title="选择模型目录">${icon('folder')}</button>
           </span>
         </div>
         <div class="dock-grid">
@@ -705,6 +844,7 @@
         </div>
         ${dockNote ? `<div class="dock-foot">${dockNote}</div>` : ''}
         ${gpuDock}
+        ${perfDock}
       </div>`;
 
     // 底部：仅在配置需要处理时显示（正常时模型与上下文信息已在上方「启动配置」中呈现）
@@ -917,8 +1057,9 @@
   }
 
   function renderMonitor() {
-    const root = $('#monitor');
-    if (!root) return;
+    const track = $('#mon-track');
+    const foot = $('#mon-foot');
+    if (!track || !foot) return;
     const tele = S.tele;
     const head = `
       <div class="card-head mon-head">
@@ -928,7 +1069,8 @@
         </span>
       </div>`;
     if (!tele) {
-      root.innerHTML = `${head}<div class="mon-empty">${icon('activity')}<span>正在读取本机资源占用…</span></div>`;
+      track.innerHTML = `${head}<div class="mon-empty">${icon('activity')}<span>正在读取本机资源占用…</span></div>`;
+      foot.innerHTML = '';
       return;
     }
     const gpu = tele.gpu || {};
@@ -1053,7 +1195,8 @@
         </div>
       </div>`;
 
-    root.innerHTML = `${head}${topHtml}<div class="mon-bars">${vramBar}${ramBar}</div>${renderContext(tele)}${sparksHtml}${othersHtml}`;
+    track.innerHTML = `${head}${topHtml}<div class="mon-bars">${vramBar}${ramBar}</div>${renderContext(tele)}${sparksHtml}`;
+    foot.innerHTML = othersHtml;
   }
 
   async function fetchTelemetry() {
@@ -1596,6 +1739,177 @@
     onGpuSelect(name, cur.gpus, cur.mode || 'peer', raw);
   }
 
+  function currentPerfConfig() {
+    const name = currentModelName();
+    const ms = S.state && S.state.models;
+    const model = ms && (ms.models || []).find((m) => m.name === name);
+    return model ? perfConfigOf(model) : null;
+  }
+
+  async function onPerfProfile(profile) {
+    if (!PERF_PROFILE_INFO[profile] || profile === 'custom') return false;
+    const name = currentModelName();
+    if (!name) return false;
+    try {
+      const r = await api('/api/model/perf', { name, profile });
+      if (S.state && r.models) {
+        S.state.models = r.models;
+        S.modelsSig = modelsSignature(r.models);
+        renderHero();
+      }
+      const model = r.models && (r.models.models || []).find((m) => m.name === name);
+      const p = perfConfigOf(model);
+      const ctx = model && model.context ? ` · 上下文 ${fmtCtx(model.context)}` : '';
+      toast(`已应用 <b>${PERF_PROFILE_INFO[profile].label}</b> 加速 · KV ${esc(String(p.kv === 'auto' ? '自动' : p.kv).toUpperCase())}${ctx}`, 'success', { duration: 3600 });
+      return true;
+    } catch (e) {
+      toast('设置加速模式失败：' + esc(e.message), 'error', { duration: 5200 });
+      refreshState().catch(() => {});
+      return false;
+    }
+  }
+
+  function perfOptionsHTML(options, labels, current, fallbackLabel) {
+    const list = (options && options.length) ? options : ['auto'];
+    return list.map((v) => {
+      const label = labels[v] || fallbackLabel || v;
+      return `<option value="${esc(v)}"${String(v) === String(current) ? ' selected' : ''}>${esc(label)}</option>`;
+    }).join('');
+  }
+
+  function renderPerfModal() {
+    const name = currentModelName();
+    const ms = S.state && S.state.models;
+    const model = ms && (ms.models || []).find((m) => m.name === name);
+    if (!model) return;
+    const p = perfConfigOf(model);
+    const caps = perfCapsOf(model);
+    const eng = S.state && S.state.engine ? S.state.engine : {};
+    const running = eng.state === 'running' && !eng.external;
+    const kvDisabled = caps.kv.length <= 1 ? ' disabled' : '';
+    const pleDisabled = caps.ple_io.length ? '' : ' disabled';
+    const drafterDisabled = caps.drafter.length > 1 ? '' : ' disabled';
+    const maxRunDisabled = caps.max_running.length > 1 ? '' : ' disabled';
+    const pleLabels = Object.assign({}, PERF_PLE_LABELS);
+    if (!caps.ple_io.length) pleLabels.auto = '不适用（该模型无 n-gram 表）';
+    const drafterLabels = Object.assign({}, PERF_DRAFTER_LABELS);
+    if (caps.drafter.length <= 1) drafterLabels.auto = '自动（当前模型无多草稿可选）';
+    const cacheLabels = {};
+    caps.conv_cache.forEach((n) => { cacheLabels[n] = n ? `${perfCapsText(n)}（${n} MiB）` : '关闭'; });
+    const maxRunLabels = {};
+    caps.max_running.forEach((n) => { maxRunLabels[n] = n === 1 ? '1 路（单对话推荐）' : `${n} 路并发`; });
+    const hintKV = caps.family === 'generic'
+      ? '当前模型家族未开放手动 KV 选项，保持内核默认更安全。'
+      : (caps.family === 'qwen4' ? 'INT8 约为 FP16 一半显存，Qwen4 推荐；NVFP4 更省显存。' : 'INT8 约省一半显存；NVFP4 最省显存。');
+    const hintPle = caps.ple_io.length
+      ? 'RAM：n-gram 表常驻内存，预填充读取更快（Qwen4 约 11 GB 内存）；直读：省内存。'
+      : '仅 Qwen4 / DeepSeek / Hy4 等带 n-gram 表的模型支持此项。';
+    const hintDrafter = caps.drafter.length > 1
+      ? '自动由内核按 GPU 模式选择；DMTP 仅单卡或协同（peer），分层 / 张量会自动改用 DFlash2。'
+      : '推测解码保持内核自动策略即可；关闭可节省显存用于排障。';
+    $('#modal-root').innerHTML = `
+      <div class="modal-layer" data-layer="perf">
+        <div class="modal wide perf-modal" role="dialog" aria-modal="true" aria-label="性能加速高级调优">
+          <div class="modal-head">
+            <div class="modal-icon">${icon('sliders')}</div>
+            <div class="modal-head-text">
+              <h3>性能加速 · 高级调优</h3>
+              <p>${esc(model.label)} · ${esc(caps.label)}${running ? ' · 保存后点击「重启」生效' : ' · 保存后下次启动生效'}</p>
+            </div>
+            <button class="modal-close" data-action="modal-close" title="关闭">${icon('x')}</button>
+          </div>
+          <div class="modal-body">
+            <div class="perf-form">
+              <div class="perf-field">
+                <label for="perf-kv">KV Cache 精度</label>
+                <div class="select-wrap"><select id="perf-kv"${kvDisabled}>${perfOptionsHTML(caps.kv, PERF_KV_LABELS, p.kv)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">${esc(hintKV)}</p>
+              </div>
+              <div class="perf-field">
+                <label for="perf-ple">预填充读取</label>
+                <div class="select-wrap"><select id="perf-ple"${pleDisabled}>${perfOptionsHTML(caps.ple_io, pleLabels, p.ple_io)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">${esc(hintPle)}</p>
+              </div>
+              <div class="perf-field">
+                <label for="perf-spec">推测解码</label>
+                <div class="select-wrap"><select id="perf-spec">${perfOptionsHTML(['auto', 'off'], PERF_SPEC_LABELS, p.spec)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">保持自动即可获得 MTP / DFlash2 解码加速；关闭会降低速度，仅用于排障。</p>
+              </div>
+              <div class="perf-field">
+                <label for="perf-drafter">推测解码器</label>
+                <div class="select-wrap"><select id="perf-drafter"${drafterDisabled}>${perfOptionsHTML(caps.drafter, drafterLabels, p.drafter)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">${esc(hintDrafter)}</p>
+              </div>
+              <div class="perf-field">
+                <label for="perf-max-running">并发槽位</label>
+                <div class="select-wrap"><select id="perf-max-running"${maxRunDisabled}>${perfOptionsHTML(caps.max_running, maxRunLabels, p.max_running)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">多智能体 / 多请求同时调用时提高吞吐；单对话建议 1 路，更多槽位会占用额外显存。</p>
+              </div>
+              <div class="perf-field">
+                <label for="perf-cache">会话缓存</label>
+                <div class="select-wrap"><select id="perf-cache">${perfOptionsHTML(caps.conv_cache, cacheLabels, p.conv_cache_mib)}</select><span class="select-chev">${icon('chev')}</span></div>
+                <p class="perf-hint">把多轮会话暂存在内存，继续对话可减少重复预填充；占用对应主机内存。</p>
+              </div>
+            </div>
+            <div class="perf-note">${icon('info')}<span>这些是 Basalt 内核的真实运行参数，不会修改模型文件；保存后写入 <code>basalt_config.json</code>。不确定时保持「自动」即可，或点击「恢复智能推荐」。</span></div>
+          </div>
+          <div class="modal-foot">
+            <button class="btn ghost left" data-action="perf-reset-smart">${icon('spark')}恢复智能推荐</button>
+            <button class="btn ghost" data-action="modal-close">取消</button>
+            <button class="btn primary" data-action="perf-apply">${icon('check')}应用设置</button>
+          </div>
+        </div>
+      </div>`;
+    bindLayerDismiss();
+  }
+
+  function openPerfModal() {
+    const name = currentModelName();
+    const ms = S.state && S.state.models;
+    const model = ms && (ms.models || []).find((m) => m.name === name);
+    if (!model) { toast('请先选择模型', 'warn'); return; }
+    S.modalKind = 'perf';
+    renderPerfModal();
+  }
+
+  function closePerfModal() {
+    if (S.modalKind !== 'perf') return;
+    S.modalKind = null;
+    $('#modal-root').innerHTML = '';
+  }
+
+  async function applyPerfModal() {
+    const name = currentModelName();
+    if (!name) return;
+    const val = (id) => { const el = document.getElementById(id); return el ? el.value : ''; };
+    const payload = {
+      name, profile: 'custom',
+      kv: val('perf-kv'), ple_io: val('perf-ple'), spec: val('perf-spec'), drafter: val('perf-drafter'),
+      max_running: Number(val('perf-max-running')) || 1,
+      conv_cache_mib: Number(val('perf-cache')) || 0,
+    };
+    try {
+      const r = await api('/api/model/perf', payload);
+      if (S.state && r.models) {
+        S.state.models = r.models;
+        S.modelsSig = modelsSignature(r.models);
+      }
+      S.modalKind = null;
+      $('#modal-root').innerHTML = '';
+      renderHero();
+      const eng = S.state && S.state.engine ? S.state.engine : {};
+      const suffix = eng.state === 'running' && !eng.external ? '，点击「重启」后生效' : '，下次启动生效';
+      toast('已保存高级调优' + suffix, 'success', { duration: 3600 });
+    } catch (e) {
+      toast('保存高级调优失败：' + esc(e.message), 'error', { duration: 5200 });
+    }
+  }
+
+  async function resetPerfSmartFromModal() {
+    const ok = await onPerfProfile('smart');
+    if (ok) closePerfModal();
+  }
+
   function onModelSelect(name) {
     if (!name || !S.state) return;
     if (S.state.models) {
@@ -1616,6 +1930,41 @@
         refreshState().catch(() => {});
       }
     }, 120);
+  }
+
+  async function chooseModelsDir() {
+    const cur = (S.state && S.state.models && S.state.models.dir)
+      || (S.state && S.state.settings && S.state.settings.models_dir_resolved) || '';
+    if (!(window.pywebview && window.pywebview.api && typeof window.pywebview.api.choose_folder === 'function')) {
+      openDrawer();
+      const inp = document.querySelector('#settings-form input[name="models_dir"]');
+      if (inp) { inp.focus(); inp.select(); }
+      toast('请在“模型目录”中输入文件夹路径并保存设置', 'info', { duration: 4200 });
+      return;
+    }
+    let picked = '';
+    try {
+      picked = await window.pywebview.api.choose_folder(cur);
+    } catch (e) {
+      toast('打开文件夹选择框失败：' + esc(e.message), 'error', { duration: 5200 });
+      return;
+    }
+    picked = String(picked || '').trim();
+    if (!picked) return;
+    try {
+      const r = await api('/api/settings', { models_dir: picked });
+      if (S.state && r.settings) S.state.settings = r.settings;
+      const inp = document.querySelector('#settings-form input[name="models_dir"]');
+      if (inp) inp.value = r.settings && r.settings.models_dir ? r.settings.models_dir : picked;
+      const ms = await refreshModels(true);
+      const n = (ms && ms.models || []).length;
+      if (n) toast(`已切换模型目录，扫描到 <b>${n}</b> 个模型`, 'success', { duration: 4200 });
+      else toast(`已切换模型目录，但 ${esc(picked)} 中没有 .basalt 模型`, 'warn', { duration: 5400 });
+      refreshState().catch(() => {});
+      renderHero();
+    } catch (e) {
+      toast('切换模型目录失败：' + esc(e.message), 'error', { duration: 5200 });
+    }
   }
 
   async function refreshModels(silent) {
@@ -1655,6 +2004,7 @@
     const model = currentModelName();
     const maxContext = currentContextValue();
     const gpuCfg = currentGpuConfig();
+    const perfCfg = currentPerfConfig();
     setBusy('engine', true);
     renderHero();
     try {
@@ -1668,6 +2018,12 @@
           if (gpuCfg.mode !== 'pool' && gpuCfg.share) payload.gpu_share = gpuCfg.share;
         }
       }
+      if (perfCfg) {
+        payload.perf = {
+          profile: perfCfg.profile, kv: perfCfg.kv, ple_io: perfCfg.ple_io, spec: perfCfg.spec,
+          drafter: perfCfg.drafter, max_running: perfCfg.max_running, conv_cache_mib: perfCfg.conv_cache_mib,
+        };
+      }
       const r = await api('/api/engine/start', payload);
       if (S.state && r.engine) S.state.engine = r.engine;
       toast(model ? `正在启动引擎：<b>${esc(basename(model))}</b>${maxContext ? ` · 上下文 ${fmtCtx(maxContext)}` : ''}` : '启动指令已发送，正在拉起引擎…', 'info', { duration: 2600 });
@@ -1679,7 +2035,8 @@
         refreshModels(true);
         return;
       }
-      if (['BAD_CONTEXT', 'BAD_GPU', 'BAD_GPU_MODE', 'BAD_GPU_SHARE'].includes(e.code)) {
+      if (['BAD_CONTEXT', 'BAD_GPU', 'BAD_GPU_MODE', 'BAD_GPU_SHARE', 'BAD_PERF', 'BAD_PERF_KV',
+        'BAD_PERF_PLE', 'BAD_PERF_SPEC', 'BAD_PERF_DRAFTER', 'BAD_PERF_MAX_RUNNING', 'BAD_PERF_CACHE'].includes(e.code)) {
         toast(esc(e.message), 'error', { duration: 6500 });
         refreshModels(true);
         return;
@@ -1714,6 +2071,7 @@
     const model = currentModelName();
     const maxContext = currentContextValue();
     const gpuCfg = currentGpuConfig();
+    const perfCfg = currentPerfConfig();
     setBusy('engine', true);
     renderHero();
     toast(model ? `正在重启引擎：<b>${esc(basename(model))}</b>${maxContext ? ` · 上下文 ${fmtCtx(maxContext)}` : ''}` : '正在重启引擎…', 'info', { duration: 2600 });
@@ -1727,6 +2085,12 @@
           payload.gpu_mode = gpuCfg.mode || 'peer';
           if (gpuCfg.mode !== 'pool' && gpuCfg.share) payload.gpu_share = gpuCfg.share;
         }
+      }
+      if (perfCfg) {
+        payload.perf = {
+          profile: perfCfg.profile, kv: perfCfg.kv, ple_io: perfCfg.ple_io, spec: perfCfg.spec,
+          drafter: perfCfg.drafter, max_running: perfCfg.max_running, conv_cache_mib: perfCfg.conv_cache_mib,
+        };
       }
       const r = await api('/api/engine/restart', payload);
       if (S.state && r.engine) S.state.engine = r.engine;
@@ -1772,12 +2136,10 @@
     toast(ok ? `已复制模型 ID：<code>${esc(id)}</code>` : '复制失败，请手动选择模型 ID 复制', ok ? 'success' : 'error');
   }
 
-  function renderApiBar() {
-    const root = $('#api-bar');
+  function apiBarHTML() {
     const st = S.state;
-    if (!root || !st) return;
+    if (!st) return '';
     const api = st.api || {};
-    if (!sigChanged(S, 'api', JSON.stringify(api))) return;
     const port = api.port || 8080;
     const url = api.url || `http://127.0.0.1:${port}/v1`;
     const apiKey = api.key || '12345678';
@@ -1790,13 +2152,17 @@
     const stateText = ready ? '服务就绪' : serving ? (engState === 'loading' ? '加载模型中' : '启动中') : (engState === 'error' ? '引擎异常' : '引擎未启动');
     const browserDis = serving ? '' : ' disabled';
     const browserTitle = serving ? '在浏览器中打开 Basalt 网页控制台（对话界面）' : '启动引擎后可用';
-    root.innerHTML = `
-      <div class="api-lead">
-        <span class="api-ico">${icon('bolt')}</span>
-        <span class="api-lead-text">
-          <b>API 接入地址</b>
-          <i>OpenAI 兼容接口 · 复制给其它智能体即可调用</i>
-        </span>
+    return `
+      <div class="api-head">
+        <div class="api-lead">
+          <span class="api-ico">${icon('bolt')}</span>
+          <span class="api-lead-text">
+            <b>API 接入</b>
+            <i>OpenAI 兼容接口</i>
+          </span>
+        </div>
+        <span class="api-state ${stateCls}" title="${esc(api.source === 'config-derived' || api.source === 'selected' ? '模型 ID 将在启动引擎时写入配置并固定' : '')}"><i class="dot"></i>${esc(stateText)}</span>
+        <button class="btn primary sm api-open" data-action="open-browser" title="${esc(browserTitle)}"${browserDis}>${icon('globe')}打开浏览器</button>
       </div>
       <div class="api-url" title="点击右侧按钮复制，或手动选择文本">
         <code id="api-url-text">${esc(url)}</code>
@@ -1807,15 +2173,21 @@
         <code id="api-key-text">${esc(apiKey)}</code>
         <button class="icon-btn sm" data-action="copy-api-key" title="复制 API Key">${icon('copy')}</button>
       </div>
-      <div class="api-model${modelId ? '' : ' is-empty'}">
+      <div class="api-model${modelId ? '' : ' is-empty'}" title="模型 ID：${esc(modelId || '尚未选择模型')}">
         <span class="api-model-label">模型 ID</span>
         <code id="api-model-text" title="${esc(modelId || '尚未选择模型')}">${esc(modelId || '尚未选择模型')}</code>
         <button class="icon-btn sm" data-action="copy-model-id" title="复制模型 ID"${modelId ? '' : ' disabled'}>${icon('copy')}</button>
         ${ctx ? `<span class="api-ctx" title="当前上下文长度（tokens）">${icon('layers')}${esc(ctx)}</span>` : ''}
-      </div>
-      <span class="api-spacer"></span>
-      <span class="api-state ${stateCls}" title="${esc(api.source === 'config-derived' || api.source === 'selected' ? '模型 ID 将在启动引擎时写入配置并固定' : '')}"><i class="dot"></i>${esc(stateText)}</span>
-      <button class="btn primary sm api-open" data-action="open-browser" title="${esc(browserTitle)}"${browserDis}>${icon('globe')}打开浏览器</button>`;
+      </div>`;
+  }
+
+  function renderApiBar() {
+    const root = $('#api-bar');
+    const st = S.state;
+    if (!root || !st) return;
+    const api = st.api || {};
+    if (!sigChanged(S, 'api', JSON.stringify(api))) return;
+    root.innerHTML = apiBarHTML();
   }
 
   // ------------------------------------------------------------------ Agent 一键配对
@@ -2822,6 +3194,7 @@
     f.github_token.placeholder = st.settings.has_token ? '已保存（留空保持不变）' : 'ghp_… / github_pat_…';
     f.auto_check_updates.checked = !!st.settings.auto_check_updates;
     if (f.hf_mirror) f.hf_mirror.checked = st.settings.hf_mirror !== false;
+    if (f.idle_unload_minutes) f.idle_unload_minutes.value = String(st.settings.idle_unload_minutes ?? 0);
     f.kernel_dir.value = st.settings.kernel_dir || 'kernel';
     if (f.models_dir) f.models_dir.value = st.settings.models_dir || 'models';
     f.config_path.value = st.settings.config_path || 'kernel/basalt_config.json';
@@ -2864,6 +3237,7 @@
       github_proxy: f.github_proxy.value.trim(),
       auto_check_updates: !!f.auto_check_updates.checked,
       hf_mirror: f.hf_mirror ? !!f.hf_mirror.checked : prevMirror,
+      idle_unload_minutes: Math.max(0, Math.min(10080, parseInt(f.idle_unload_minutes ? f.idle_unload_minutes.value : 0, 10) || 0)),
       kernel_dir: f.kernel_dir.value.trim() || 'kernel',
       models_dir: (f.models_dir.value || '').trim() || 'models',
       config_path: f.config_path.value.trim() || 'kernel/basalt_config.json',
@@ -2877,6 +3251,7 @@
       if (r.settings && (r.settings.hf_mirror !== false) !== prevMirror) S.lib.data = null;  // 下载源变了，模型库重新拉取
       toast('设置已保存', 'success');
       closeDrawer();
+      renderHeader();
       renderApiBar();
       renderHero();
       renderUpdates();
@@ -2902,6 +3277,7 @@
       else if (layer === 'job') closeJobModal();
       else if (layer === 'doctor') closeDoctorModal();
       else if (layer === 'library') closeLibraryModal();
+      else if (layer === 'perf') closePerfModal();
     });
   }
 
@@ -2918,7 +3294,12 @@
     'engine-stop': () => { stopEngine(); },
     'engine-restart': () => { restartEngine(); },
     'refresh-models': () => { refreshModels(false); },
+    'choose-models-dir': () => { chooseModelsDir(); },
     'toggle-gpu': (el) => { toggleGpu(el.dataset.gpu); },
+    'perf-profile': (el) => { onPerfProfile(el.dataset.profile); },
+    'open-perf': () => { openPerfModal(); },
+    'perf-apply': () => { applyPerfModal(); },
+    'perf-reset-smart': () => { resetPerfSmartFromModal(); },
     'open-browser': () => { openBrowser(); },
     'copy-api-url': () => { copyApiUrl(); },
     'copy-api-key': () => { copyApiKey(); },
@@ -2950,6 +3331,7 @@
       else if (S.modalKind === 'confirm') closeConfirm();
       else if (S.modalKind === 'job') closeJobModal();
       else if (S.modalKind === 'library') closeLibraryModal();
+      else if (S.modalKind === 'perf') closePerfModal();
     },
     'job-cancel': () => { cancelJob(); },
     'job-close': () => closeJobModal(),
@@ -2987,6 +3369,7 @@
       else if (t.id === 'ctx-select') onContextSelect(currentModelName(), t.value);
       else if (t.id === 'gpu-mode-select') onGpuModeChange(t.value);
       else if (t.id === 'gpu-share-input') onGpuShareChange(t.value);
+      else if (t.id === 'idle-select') onIdleSelect(t.value);
     });
 
     document.addEventListener('keydown', (e) => {
@@ -2996,6 +3379,7 @@
       else if (S.modalKind === 'job') closeJobModal();
       else if (S.modalKind === 'doctor') closeDoctorModal();
       else if (S.modalKind === 'library') closeLibraryModal();
+      else if (S.modalKind === 'perf') closePerfModal();
       else if (S.drawerOpen) closeDrawer();
     });
   }
@@ -3017,8 +3401,18 @@
         else if (act === 'close') call('win_close');
       });
     });
+    // 仅允许标题栏空白区触发 pywebview 的 easy_drag 拖窗：
+    // 在文档捕获阶段拦截其它区域的 mousedown 冒泡，避免选择下拉/输入/弹窗时误拖整个窗口。
+    document.addEventListener('mousedown', (e) => {
+      const t = e.target;
+      if (!(t instanceof Element)) return;
+      if (t.classList.contains('modal-layer')) return;      // 保留点击遮罩关闭弹窗
+      if (t.closest('.wrz')) return;                         // 保留窗口边缘缩放
+      if (t.closest('#titlebar') && !t.closest('.tb-btn')) return; // 仅标题栏空白区可拖动
+      e.stopPropagation();
+    }, true);
     const tb = $('#titlebar');
-    if (tb) tb.addEventListener('dblclick', (e) => { if (!e.target.closest('.tb-btn')) call('win_maximize'); });
+    if (tb) tb.addEventListener('dblclick', (e) => { if (!e.target.closest('.tb-btn, button, a, input, select')) call('win_maximize'); });
     document.querySelectorAll('.wrz').forEach((el) => {
       el.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;

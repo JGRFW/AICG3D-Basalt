@@ -1,9 +1,12 @@
 {
   "name": "AICG3D-Basalt",
   "display_name": "AICG3D-Basalt 启动器",
-  "version": "1.1.10",
+  "version": "1.1.15",
   "repo": "JGRFW/AICG3D-Basalt",
   "kernel_repo": "jesdga95/basalt",
   "description": "Basalt 本地大模型推理引擎的启动控制台，含内核更新与界面自更新。",
   "license": "Proprietary / Non-Commercial (see LICENSE)"
 }
+
+
+

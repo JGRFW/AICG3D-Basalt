@@ -288,6 +288,186 @@ def _effective_gpu(gpus: list[int], gpu_all: bool, mode: str, share: str) -> dic
     return {"gpu": glist, "gpu_all": bool(gpu_all), "gpu_mode": m, "gpu_share": share}
 
 
+# ---------------------------------------------------------------- 性能加速配置
+
+PERF_PROFILES = ("smart", "fast", "long", "custom")
+PERF_PROFILE_LABELS = {"smart": "智能", "fast": "极速", "long": "长文本", "custom": "自定义"}
+PERF_CONTEXT_TARGETS = {"smart": 131072, "fast": 32768, "long": 262144}
+PERF_KV_VALUES = ("auto", "fp16", "fp8", "int8", "nvfp4")
+PERF_PLE_VALUES = ("auto", "direct", "ram")
+PERF_SPEC_VALUES = ("auto", "off")
+PERF_DRAFTER_VALUES = ("auto", "dmtp", "dflash2", "mtp")
+PERF_MAX_RUNNING = (1, 2, 4)
+PERF_CONV_CACHE = (0, 1024, 2048, 4096)
+
+
+def _total_ram_mib() -> float:
+    """读取本机物理内存总量（MiB）；失败返回 0，自动策略据此保守降级。"""
+    try:
+        from .telemetry import system_memory
+        return float((system_memory() or {}).get("ram_total_mib") or 0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _model_family(path: Path) -> str:
+    """按模型元数据/文件名识别模型家族，用于只开放内核支持的加速项。"""
+    stem = path.stem.lower()
+    try:
+        loc = _basalt_meta_location(path)
+        if loc is not None:
+            target, offset, nbytes = loc
+            with open(target, "rb") as fh:
+                fh.seek(offset)
+                raw = fh.read(min(nbytes, 262144)).lower()
+            head = raw[:8192]
+            if b"museglimmer" in head or b"muse glimmer" in head or b"muse-glimmer" in head:
+                return "museglimmer"
+            if b"qwen4exp" in raw or b'"arch":"qwen4' in raw:
+                return "qwen4"
+    except Exception:  # noqa: BLE001
+        pass
+    if "qwen4" in stem:
+        return "qwen4"
+    if "muse" in stem and "glimmer" in stem:
+        return "museglimmer"
+    return "generic"
+
+
+def _perf_caps(family: str) -> dict:
+    if family == "qwen4":
+        return {
+            "family": "qwen4", "label": "Qwen4 优化",
+            "kv": ["auto", "fp16", "int8", "nvfp4"],
+            "ple_io": ["auto", "direct", "ram"],
+            "drafter": ["auto", "dmtp", "dflash2", "mtp"],
+            "max_running": [1, 2, 4],
+            "conv_cache": [0, 1024, 2048, 4096],
+        }
+    if family == "museglimmer":
+        return {
+            "family": "museglimmer", "label": "Muse Glimmer 优化",
+            "kv": ["auto", "fp16", "fp8", "int8", "nvfp4"],
+            "ple_io": [],
+            "drafter": [],
+            "max_running": [1, 2, 4],
+            "conv_cache": [0, 1024, 2048, 4096],
+        }
+    return {
+        "family": "generic", "label": "通用模型",
+        "kv": ["auto"], "ple_io": [], "drafter": [],
+        "max_running": [1], "conv_cache": [0, 1024, 2048, 4096],
+    }
+
+
+def _perf_base(family: str, profile: str, ram_mib: float) -> dict:
+    """preset（智能/极速/长文本）解析出的实际配置；auto 表示不写该字段、沿用内核默认。"""
+    if family in ("qwen4", "museglimmer"):
+        kv = "nvfp4" if profile == "long" else "int8"
+    else:
+        kv = "auto"
+    ple_io = "auto"
+    if family == "qwen4":
+        # n-gram 表常驻内存约 10.7 GiB；内存不足时退回直读，避免挤占专家缓存
+        ple_io = "ram" if ram_mib >= 48 * 1024 else "direct"
+    if ram_mib >= 32 * 1024:
+        conv_cache = 2048
+    elif ram_mib >= 16 * 1024:
+        conv_cache = 1024
+    else:
+        conv_cache = 0
+    return {
+        "kv": kv, "ple_io": ple_io, "spec": "auto", "drafter": "auto",
+        "max_running": 1, "conv_cache_mib": conv_cache,
+    }
+
+
+def _coerce_perf_choice(value, allowed, default, code: str, label: str) -> str:
+    if value is None or value == "":
+        value = default
+    v = str(value).strip().lower()
+    if v not in allowed:
+        opts = " / ".join(x for x in allowed if x != "auto")
+        raise LauncherError(f"当前模型不支持{label}「{value}」" + (f"（可选：{opts}）" if opts else "（仅支持自动）"), code)
+    return v
+
+
+def _coerce_perf_int(value, allowed, default, code: str, label: str) -> int:
+    if value is None or value == "":
+        value = default
+    if isinstance(value, bool):
+        raise LauncherError(f"{label}不合法", code)
+    try:
+        v = int(value)
+    except (TypeError, ValueError) as exc:
+        raise LauncherError(f"{label}不合法", code) from exc
+    if v not in allowed:
+        opts = " / ".join(str(x) for x in allowed)
+        raise LauncherError(f"{label}仅支持：{opts}", code)
+    return v
+
+
+def _resolve_perf(profile: str, raw, caps: dict, ram_mib: float) -> dict:
+    """把 preset 或用户自定义配置规范为可写入 basalt_config.json 的字段。"""
+    p = str(profile or "smart").strip().lower()
+    if p not in PERF_PROFILES:
+        raise LauncherError("加速模式不合法（可选：smart / fast / long / custom）", "BAD_PERF")
+    base = _perf_base(caps.get("family") or "generic", p, ram_mib)
+    if p in ("smart", "fast", "long"):
+        return base
+    raw = raw if isinstance(raw, dict) else {}
+    eff = dict(base)
+    eff["kv"] = _coerce_perf_choice(raw.get("kv"), caps.get("kv") or ["auto"], "auto", "BAD_PERF_KV", "KV 精度")
+    ple_allowed = caps.get("ple_io") or ["auto"]
+    eff["ple_io"] = _coerce_perf_choice(raw.get("ple_io"), ple_allowed, "auto", "BAD_PERF_PLE", "预填充模式")
+    eff["spec"] = _coerce_perf_choice(raw.get("spec"), list(PERF_SPEC_VALUES), "auto", "BAD_PERF_SPEC", "推测解码")
+    drafter_allowed = caps.get("drafter") or ["auto"]
+    eff["drafter"] = _coerce_perf_choice(raw.get("drafter"), drafter_allowed, "auto", "BAD_PERF_DRAFTER", "推测解码器")
+    eff["max_running"] = _coerce_perf_int(raw.get("max_running"), caps.get("max_running") or [1], 1,
+                                           "BAD_PERF_MAX_RUNNING", "并发槽位")
+    eff["conv_cache_mib"] = _coerce_perf_int(raw.get("conv_cache_mib"), caps.get("conv_cache") or [0], 0,
+                                              "BAD_PERF_CACHE", "会话缓存")
+    return eff
+
+
+def _perf_target_context(profile: str, max_context) -> int | None:
+    target = PERF_CONTEXT_TARGETS.get(str(profile or "").strip().lower())
+    if not target:
+        return None
+    try:
+        mx = int(max_context)
+    except (TypeError, ValueError):
+        return None
+    if mx <= 0:
+        return None
+    return min(target, mx)
+
+
+def _perf_from_config_entry(entry) -> dict:
+    """读取配置条目里实际生效的加速字段（缺省归并为内核默认/自动）。"""
+    if not isinstance(entry, dict):
+        return {"kv": "auto", "ple_io": "auto", "spec": "auto", "drafter": "auto",
+                "max_running": 1, "conv_cache_mib": 0}
+    spec_raw = entry.get("spec")
+    spec = "off" if spec_raw in (0, "0") else "auto"
+    try:
+        max_running = int(entry.get("max-running") or 1)
+    except (TypeError, ValueError):
+        max_running = 1
+    try:
+        conv = int(entry.get("conversation-cache-mib") or 0)
+    except (TypeError, ValueError):
+        conv = 0
+    return {
+        "kv": str(entry.get("kv") or "auto"),
+        "ple_io": str(entry.get("ple-io") or "auto"),
+        "spec": spec,
+        "drafter": str(entry.get("drafter") or "auto"),
+        "max_running": max_running,
+        "conv_cache_mib": conv,
+    }
+
+
 class KernelManager:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -394,7 +574,8 @@ class KernelManager:
             glist, gall, gmode, gshare = _gpu_from_entry(m)
             models.append({"alias": alias, "model": model, "path": str(mp), "exists": mp.exists(),
                            "ctx": m.get("max-context") or m.get("context") or "",
-                           "gpu": glist, "gpu_all": gall, "gpu_mode": gmode, "gpu_share": gshare})
+                           "gpu": glist, "gpu_all": gall, "gpu_mode": gmode, "gpu_share": gshare,
+                           "perf": _perf_from_config_entry(m)})
         base["models"] = models
         return base
 
@@ -942,6 +1123,8 @@ class KernelManager:
         stored = str(state_data.get("selected") or "")
         stored_ctx = state_data.get("contexts") if isinstance(state_data.get("contexts"), dict) else {}
         stored_gpu = state_data.get("gpu_configs") if isinstance(state_data.get("gpu_configs"), dict) else {}
+        stored_perf = state_data.get("perf_configs") if isinstance(state_data.get("perf_configs"), dict) else {}
+        ram_mib = _total_ram_mib()
         names = [m["name"] for m in items]
         selected = stored if stored in names else ""
         if not selected:
@@ -994,6 +1177,25 @@ class KernelManager:
             if gpu_eff is None:
                 gpu_eff = _effective_gpu([0], False, "", "")
             m.update(gpu_eff)
+            # 性能加速：只开放当前模型家族真正支持的项；未保存过时按“智能”预设解析
+            family = _model_family(abs_path)
+            caps = _perf_caps(family)
+            raw_perf = stored_perf.get(m["name"]) if isinstance(stored_perf.get(m["name"]), dict) else None
+            perf_profile = str((raw_perf or {}).get("profile") or "smart").strip().lower()
+            if perf_profile not in PERF_PROFILES:
+                perf_profile = "smart"
+            try:
+                perf_eff = _resolve_perf(perf_profile, raw_perf, caps, ram_mib)
+            except LauncherError:
+                perf_profile = "smart"
+                perf_eff = _resolve_perf("smart", None, caps, ram_mib)
+            # DMTP 不支持分层/张量并行：界面展示与内核实际写入保持一致
+            if gpu_eff.get("gpu_mode") in ("split", "tensor") and perf_eff.get("drafter") == "dmtp":
+                perf_eff = {**perf_eff, "drafter": "dflash2" if "dflash2" in (caps.get("drafter") or []) else "auto"}
+            m["perf"] = {**perf_eff, "profile": perf_profile,
+                         "target_context": _perf_target_context(perf_profile, mx),
+                         "inherited": raw_perf is None}
+            m["perf_caps"] = caps
 
         selected_item = next((m for m in items if m["name"] == selected), None)
         active_name = next((m["name"] for m in items if m["active"]), "")
@@ -1009,6 +1211,8 @@ class KernelManager:
             "active_context": _context_of_entry(first) if first else None,
             "active_gpu": active_g["gpu"], "active_gpu_all": active_g["gpu_all"],
             "active_gpu_mode": active_g["gpu_mode"], "active_gpu_share": active_g["gpu_share"],
+            "active_perf": (first.get("perf") if first and isinstance(first.get("perf"), dict)
+                            else _perf_from_config_entry(None)),
             "configured_ok": bool(first and first.get("exists")),
             "error": error,
         }
@@ -1062,7 +1266,44 @@ class KernelManager:
         write_json(MODEL_STATE_FILE, data)
         return self.scan_models()
 
-    def write_config_for_model(self, name: str, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
+    def select_perf(self, name: str, profile: str, kv=None, ple_io=None, spec=None,
+                    drafter=None, max_running=None, conv_cache_mib=None) -> dict:
+        """保存某个模型的性能加速配置（不改内核配置，启动/重启时写入）。"""
+        target = self._resolve_model(name)
+        p = str(profile or "smart").strip().lower()
+        if p not in PERF_PROFILES:
+            raise LauncherError("加速模式不合法（可选：smart / fast / long / custom）", "BAD_PERF")
+        caps = _perf_caps(_model_family(target))
+        ram_mib = _total_ram_mib()
+        if p == "custom":
+            raw = {
+                "profile": "custom", "kv": kv, "ple_io": ple_io, "spec": spec,
+                "drafter": drafter, "max_running": max_running, "conv_cache_mib": conv_cache_mib,
+            }
+            eff = _resolve_perf("custom", raw, caps, ram_mib)
+            stored = {"profile": "custom", **eff}
+        else:
+            eff = _resolve_perf(p, None, caps, ram_mib)
+            stored = {"profile": p}
+        rel = target.relative_to(self.settings.models_dir.resolve()).as_posix()
+        data = read_json(MODEL_STATE_FILE, {}) or {}
+        if not isinstance(data, dict):
+            data = {}
+        configs = data.get("perf_configs") if isinstance(data.get("perf_configs"), dict) else {}
+        configs[rel] = stored
+        data["perf_configs"] = configs
+        if p != "custom":
+            target_ctx = _perf_target_context(p, self.model_max_context(target))
+            if target_ctx:
+                contexts = data.get("contexts") if isinstance(data.get("contexts"), dict) else {}
+                contexts[rel] = int(target_ctx)
+                data["contexts"] = contexts
+        data["updated_at"] = time.time()
+        write_json(MODEL_STATE_FILE, data)
+        return self.scan_models()
+
+    def write_config_for_model(self, name: str, max_context=None, gpu=None, gpu_mode=None,
+                               gpu_share=None, perf=None) -> dict:
         """把所选模型写入 basalt_config.json 的 models 首位（启动时预加载该模型）。
 
         保留配置文件中其它内容（server、engine 以及手动添加的调优项）；同一模型的既有条目
@@ -1141,12 +1382,56 @@ class KernelManager:
             else:
                 entry.pop("gpu-mode", None)
                 entry.pop("gpu-share", None)
+        # 性能加速：把生效策略写入模型条目；auto 字段移除，恢复内核默认
+        perf_raw = perf if isinstance(perf, dict) else None
+        if perf_raw is None:
+            state_data = read_json(MODEL_STATE_FILE, {}) or {}
+            stored_perf = state_data.get("perf_configs") if isinstance(state_data.get("perf_configs"), dict) else {}
+            try:
+                model_rel = target.relative_to(self.settings.models_dir.resolve()).as_posix()
+            except Exception:  # noqa: BLE001
+                model_rel = ""
+            perf_raw = stored_perf.get(model_rel) if isinstance(stored_perf.get(model_rel), dict) else None
+        perf_profile = str((perf_raw or {}).get("profile") or "smart").strip().lower()
+        if perf_profile not in PERF_PROFILES:
+            perf_profile = "smart"
+        caps = _perf_caps(_model_family(target))
+        perf_eff = _resolve_perf(perf_profile, perf_raw, caps, _total_ram_mib())
+        # DMTP 不支持分层/张量并行，按 GPU 模式自动降级，避免内核拒绝启动
+        perf_drafter = perf_eff.get("drafter") or "auto"
+        if gmode in ("split", "tensor") and perf_drafter == "dmtp":
+            perf_drafter = "dflash2" if "dflash2" in (caps.get("drafter") or []) else "auto"
+        if perf_eff.get("kv") and perf_eff["kv"] != "auto":
+            entry["kv"] = perf_eff["kv"]
+        else:
+            entry.pop("kv", None)
+        if perf_eff.get("ple_io") and perf_eff["ple_io"] != "auto":
+            entry["ple-io"] = perf_eff["ple_io"]
+        else:
+            entry.pop("ple-io", None)
+        if perf_eff.get("spec") == "off":
+            entry["spec"] = 0
+        else:
+            entry.pop("spec", None)
+        if perf_drafter != "auto":
+            entry["drafter"] = perf_drafter
+        else:
+            entry.pop("drafter", None)
+        if int(perf_eff.get("max_running") or 1) > 1:
+            entry["max-running"] = int(perf_eff["max_running"])
+        else:
+            entry.pop("max-running", None)
+        if int(perf_eff.get("conv_cache_mib") or 0) > 0:
+            entry["conversation-cache-mib"] = int(perf_eff["conv_cache_mib"])
+        else:
+            entry.pop("conversation-cache-mib", None)
         cfg["models"] = [entry] + others
         write_json(path, cfg)
         return {"path": str(path), "name": name, "model": rel, "count": len(cfg["models"]),
                 "created": not existed, "max_context": entry.get("max-context"),
                 "gpu": entry.get("gpu", ""), "gpu_mode": entry.get("gpu-mode", ""),
-                "gpu_share": entry.get("gpu-share", "")}
+                "gpu_share": entry.get("gpu-share", ""),
+                "perf": {**perf_eff, "profile": perf_profile, "drafter": perf_drafter}}
 
     def init_config(self, overwrite: bool = False) -> dict:
         path = self.settings.config_path
