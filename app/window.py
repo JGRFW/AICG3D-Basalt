@@ -77,6 +77,52 @@ class WindowApi:
             pass
         return True
 
+    def win_resize(self, edge: str = "s"):
+        """进入 Windows 原生窗口缩放循环（无边框窗口拖拽四边/四角缩放）。"""
+        if os.name != "nt" or not self._win:
+            return False
+        try:
+            import ctypes
+
+            form = getattr(self._win, "native", None)
+            if form is None:
+                return False
+            if self._max:
+                try:
+                    self._win.restore()
+                except Exception:
+                    pass
+                self._max = False
+                time.sleep(0.05)
+            hwnd = form.Handle.ToInt32()
+            _ensure_resize_style(hwnd)
+            hit = {
+                "w": 10, "e": 11, "n": 12, "nw": 13, "ne": 14,
+                "s": 15, "sw": 16, "se": 17,
+            }.get(str(edge or "").lower())
+            if not hit:
+                return False
+            ctypes.windll.user32.ReleaseCapture()
+            ctypes.windll.user32.SendMessageW(hwnd, 0x00A1, hit, 0)  # WM_NCLBUTTONDOWN
+        except Exception:
+            pass
+        return True
+
+
+def _ensure_resize_style(hwnd: int) -> None:
+    """给无边框窗口补上可缩放样式（WS_THICKFRAME），使原生 WM_NCLBUTTONDOWN 缩放生效。"""
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    GWL_STYLE = -16
+    WS_THICKFRAME = 0x00040000
+    WS_MAXIMIZEBOX = 0x00010000
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    if style & WS_THICKFRAME:
+        return
+    user32.SetWindowLongW(hwnd, GWL_STYLE, style | WS_THICKFRAME | WS_MAXIMIZEBOX)
+    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0027)  # SWP_NOMOVE|NOSIZE|NOZORDER|FRAMECHANGED
+
 
 def _run_pywebview(webview, url: str) -> str:
     api = WindowApi()

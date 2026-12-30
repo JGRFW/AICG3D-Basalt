@@ -523,15 +523,12 @@
         : '正在拉起 Basalt 服务进程，请稍候…';
       actions.push(`<span class="action-hint">${esc(busyHint)}</span>`);
     } else {
-      const openBtn = `<button class="btn primary lg" data-action="open-browser" title="在浏览器中打开 Basalt 网页控制台（对话界面）">${icon('globe')}打开浏览器</button>`;
-      actions.push(openBtn);
+      // 打开浏览器入口统一放在顶部 API 接入条，避免与主操作区重复；运行时主操作区提供停止/重启
+      actions.push(`<button class="btn danger lg" data-action="engine-stop"${dis}>${icon('stop')}停止引擎</button>`);
       if (eng.external) {
         actions.push(`<span class="muted" style="margin-left:4px">该服务由外部进程启动，启动器仅作监控</span>`);
-      } else {
-        actions.push(`<button class="btn ghost lg" data-action="engine-stop"${dis}>${icon('stop')}停止引擎</button>`);
-        if (eng.state === 'running') {
-          actions.push(`<button class="btn ghost lg" data-action="engine-restart"${dis} title="停止后重新启动">${icon('restart')}重启</button>`);
-        }
+      } else if (eng.state === 'running') {
+        actions.push(`<button class="btn ghost lg" data-action="engine-restart"${dis} title="停止后重新启动">${icon('restart')}重启</button>`);
       }
     }
 
@@ -2776,10 +2773,10 @@
 
   function initDesktop() {
     document.body.classList.add('desktop');
-    const call = (name) => {
+    const call = (name, ...args) => {
       try {
         if (window.pywebview && window.pywebview.api && typeof window.pywebview.api[name] === 'function') {
-          window.pywebview.api[name]();
+          return window.pywebview.api[name](...args);
         }
       } catch (e) { /* ignore */ }
     };
@@ -2793,6 +2790,14 @@
     });
     const tb = $('#titlebar');
     if (tb) tb.addEventListener('dblclick', (e) => { if (!e.target.closest('.tb-btn')) call('win_maximize'); });
+    document.querySelectorAll('.wrz').forEach((el) => {
+      el.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        call('win_resize', el.dataset.edge || 's');
+      });
+    });
   }
 
   // ------------------------------------------------------------------ 启动
