@@ -1,4 +1,5 @@
-![Uploading 屏幕截图 2026-12-30 094726.png…]()
+<img width="1251" height="827" alt="屏幕截图 2026-12-30 094726" src="https://github.com/user-attachments/assets/a080233c-e3ac-4f5b-b348-bd77e8510936" />
+
 
 # AICG3D-Basalt
 
