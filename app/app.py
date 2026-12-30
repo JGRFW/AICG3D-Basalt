@@ -302,6 +302,12 @@ class App:
         self.publish_state()
         return scan
 
+    def select_gpu(self, name: str, gpus, gpu_mode="", gpu_share="") -> dict:
+        """记住所选模型的显卡协同配置（启动/重启时写入 basalt_config.json）。"""
+        scan = self.kernel.select_gpu(name, gpus, gpu_mode, gpu_share)
+        self.publish_state()
+        return scan
+
     def context_sample(self, eng: dict | None = None) -> dict:
         """工作监视用的上下文占用与读取占比（内核 /slots + /metrics，1.5 秒缓存）。"""
         if eng is None:
@@ -334,25 +340,29 @@ class App:
         sample["context"] = self.context_sample(eng)
         return sample
 
-    def start_engine(self, model: str | None = None, max_context=None) -> dict:
-        """按所选模型与上下文长度启动引擎：先记住选择并写入配置，再拉起 Basalt 服务。"""
+    def start_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
+        """按所选模型、上下文长度与显卡协同配置启动引擎：先记住选择并写入配置，再拉起 Basalt 服务。"""
         model = (model or "").strip()
         if model:
             self.kernel.select_model(model)
-            self.kernel.write_config_for_model(model, max_context)
-        elif max_context is not None:
-            # 未带模型时按当前所选模型写入上下文长度
+            if gpu is not None:
+                self.kernel.select_gpu(model, gpu, gpu_mode, gpu_share)
+            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
+        elif max_context is not None or gpu is not None:
+            # 未带模型时按当前所选模型写入上下文长度 / 显卡配置
             selected = self.kernel.scan_models().get("selected") or ""
             if selected:
-                self.kernel.write_config_for_model(selected, max_context)
+                if gpu is not None:
+                    self.kernel.select_gpu(selected, gpu, gpu_mode, gpu_share)
+                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
         eng = self.engine.start()
         self.publish_state()
         return eng
 
-    def restart_engine(self, model: str | None = None, max_context=None) -> dict:
-        """重启引擎；带 model 时先停止、写入所选模型与上下文长度，再重新启动。"""
+    def restart_engine(self, model: str | None = None, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
+        """重启引擎；带模型/上下文/显卡参数时先停止、写入所选配置，再重新启动。"""
         model = (model or "").strip()
-        if not model and max_context is None:
+        if not model and max_context is None and gpu is None:
             eng = self.engine.restart()
             self.publish_state()
             return eng
@@ -366,11 +376,15 @@ class App:
                 pass
         if model:
             self.kernel.select_model(model)
-            self.kernel.write_config_for_model(model, max_context)
-        elif max_context is not None:
+            if gpu is not None:
+                self.kernel.select_gpu(model, gpu, gpu_mode, gpu_share)
+            self.kernel.write_config_for_model(model, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
+        elif max_context is not None or gpu is not None:
             selected = self.kernel.scan_models().get("selected") or ""
             if selected:
-                self.kernel.write_config_for_model(selected, max_context)
+                if gpu is not None:
+                    self.kernel.select_gpu(selected, gpu, gpu_mode, gpu_share)
+                self.kernel.write_config_for_model(selected, max_context, gpu=gpu, gpu_mode=gpu_mode, gpu_share=gpu_share)
         time.sleep(0.3)
         eng = self.engine.start()
         self.publish_state()

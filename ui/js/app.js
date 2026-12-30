@@ -87,9 +87,55 @@
   const modelsSignature = (ms) => JSON.stringify([
     ms && ms.dir, ms && ms.exists, ms && ms.selected, ms && ms.active, ms && ms.active_alias,
     ms && ms.selected_context, ms && ms.active_context, ms && ms.selected_max_context,
+    ms && ms.active_gpu, ms && ms.active_gpu_all, ms && ms.active_gpu_mode, ms && ms.active_gpu_share,
     ms && !!ms.configured_ok,
-    ((ms && ms.models) || []).map((m) => [m.name, m.size, m.mtime, m.active ? 1 : 0, m.max_context || 0, m.context || 0]),
+    ((ms && ms.models) || []).map((m) => [m.name, m.size, m.mtime, m.active ? 1 : 0, m.max_context || 0, m.context || 0,
+      (m.gpu || []).join(','), m.gpu_all ? 1 : 0, m.gpu_mode || '', m.gpu_share || '']),
   ]);
+
+  // ------------------------------------------------------------------ 多显卡协同
+
+  const detectedGpus = () => {
+    const doc = S.state && S.state.doctor;
+    const raw = doc && Array.isArray(doc.gpus) ? doc.gpus : [];
+    const out = [];
+    raw.forEach((g) => {
+      if (!g || g.index === undefined || g.index === null) return;
+      const idx = Number(g.index);
+      if (!Number.isFinite(idx)) return;
+      out.push({ index: idx, name: String(g.name || `GPU ${idx}`), vram_mib: Number(g.vram_mib) || 0, arch: String(g.arch || '') });
+    });
+    out.sort((a, b) => a.index - b.index);
+    return out;
+  };
+
+  const GPU_MODE_INFO = {
+    peer: { short: '协同', label: '协同 · peer（推荐）', hint: '协同（peer）：主卡推理，副卡分担专家与长提示词，最通用' },
+    split: { short: '分层', label: '分层 · split', hint: '分层（split）：按层切分到各卡，适合显存不足以单卡运行模型时' },
+    tensor: { short: '张量', label: '张量 · tensor（2 卡）', hint: '张量（tensor）：每层对半切分到两张卡，仅支持 2 张同代卡与特定模型' },
+    pool: { short: '请求池', label: '请求池 · pool', hint: '请求池（pool）：每张卡各加载一份完整模型并分摊请求，显存占用更高' },
+  };
+
+  const gpuSelection = (m, gpus) => {
+    let list = [];
+    if (m && m.gpu_all && gpus.length) list = gpus.map((g) => g.index);
+    else if (m && Array.isArray(m.gpu) && m.gpu.length) list = m.gpu.map(Number).filter(Number.isFinite);
+    if (!list.length) list = [0];
+    list = Array.from(new Set(list)).sort((a, b) => a - b);
+    let mode = m && m.gpu_mode ? String(m.gpu_mode) : (list.length > 1 ? 'peer' : '');
+    if (list.length <= 1) mode = '';
+    else if (!GPU_MODE_INFO[mode]) mode = 'peer';
+    else if (mode === 'tensor' && list.length !== 2) mode = 'peer';
+    let share = m && m.gpu_share ? String(m.gpu_share) : '';
+    if (list.length <= 1 || mode === 'pool') share = '';
+    return { gpus: list, mode, share };
+  };
+
+  const gpuLabel = (list, mode) => {
+    const n = (list || []).length;
+    if (n <= 1) return '单卡';
+    return `${n} 卡 ${((GPU_MODE_INFO[mode] || {}).short || mode || '协同')}`;
+  };
   const libFmtNum = (n) => {
     n = Number(n) || 0;
     if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
@@ -550,9 +596,71 @@
       ? ctxList.map((c) => `<option value="${c}"${c === selCtx ? ' selected' : ''} title="${fmtCtxFull(c)} tokens">${fmtCtx(c)}${c === maxCtx ? ' · 上限' : ''}</option>`).join('')
       : `<option value="">模型默认（上限未知）</option>`;
 
+    // 多显卡协同（显卡来源：basalt doctor --json 的 gpus；多卡时选择协同模式与可选占比）
+    const gpus = detectedGpus();
+    const gpuState = gpuSelection(selModel, gpus);
+    const selGpuList = gpuState.gpus;
+    const selGpuMode = gpuState.mode;
+    const selGpuShare = gpuState.share;
+    const multiActive = selGpuList.length > 1;
+    const gpuChipsHTML = gpus.length
+      ? gpus.map((g) => {
+          const on = selGpuList.includes(g.index);
+          const tip = `GPU ${g.index}${g.arch ? ` · 架构 ${g.arch}` : ''}${g.vram_mib ? ` · ${fmtSize(g.vram_mib * 1024 * 1024)}` : ''}`;
+          return `<button type="button" class="gpu-chip${on ? ' is-on' : ''}" data-action="toggle-gpu" data-gpu="${g.index}"
+            aria-pressed="${on}"${selLocked ? ' disabled' : ''} title="${esc(tip)}（${on ? '已启用，点击取消' : '点击启用'}）">
+            <span class="gpu-idx">GPU ${g.index}</span>
+            <span class="gpu-name">${esc(g.name)}</span>
+            ${g.vram_mib ? `<em class="gpu-vram">${fmtSize(g.vram_mib * 1024 * 1024)}</em>` : ''}
+            <span class="gpu-tick">${icon('check')}</span>
+          </button>`;
+        }).join('')
+      : `<span class="gpu-empty">${doc ? '未检测到可用 NVIDIA 显卡信息' : '正在检测显卡…'}</span>`;
+    const gpuModeOptions = Object.keys(GPU_MODE_INFO).map((k) => {
+      const disabled = k === 'tensor' && selGpuList.length !== 2 ? ' disabled' : '';
+      return `<option value="${k}"${k === selGpuMode ? ' selected' : ''}${disabled}>${esc(GPU_MODE_INFO[k].label)}</option>`;
+    }).join('');
+    const gpuShareHTML = multiActive && selGpuMode !== 'pool'
+      ? `<label class="gpu-share" title="显卡占比，按显卡顺序用逗号分隔（如 3,1）；留空自动分配"><span>占比</span><input id="gpu-share-input" type="text" value="${esc(selGpuShare)}" placeholder="自动"${selLocked ? ' disabled' : ''} inputmode="decimal" autocomplete="off"></label>`
+      : '';
+    let gpuHint = '';
+    if (gpus.length > 1) {
+      gpuHint = multiActive
+        ? `<div class="gpu-hint">${icon('info')}<span>${esc((GPU_MODE_INFO[selGpuMode] || GPU_MODE_INFO.peer).hint)} · 主卡 GPU ${selGpuList[0]}</span></div>`
+        : `<div class="gpu-hint">${icon('info')}<span>再启用一张显卡即可开启多卡协同（主卡为编号最小的已选显卡）</span></div>`;
+    } else if (gpus.length === 1) {
+      gpuHint = `<div class="gpu-hint">${icon('info')}<span>仅检测到 1 张显卡；多卡协同需 2 张及以上 NVIDIA 显卡（主卡需 Blackwell）</span></div>`;
+    }
+    const gpuDock = `
+        <div class="dock-gpu">
+          <div class="gpu-head">
+            <span class="dock-flabel" title="多张 NVIDIA 显卡协同推理；槽位（slots）是并发请求数，不是显卡数量">${icon('chip')}显卡协同 <em>${gpus.length ? (multiActive ? `${selGpuList.length} 卡 · ${(GPU_MODE_INFO[selGpuMode] || {}).short || selGpuMode}` : '单卡') : '检测中'}</em></span>
+            ${gpus.length ? `<div class="gpu-controls">
+              ${gpuShareHTML}
+              <div class="select-wrap gpu-mode-wrap">
+                <select id="gpu-mode-select" aria-label="显卡协同模式"${selLocked || !multiActive ? ' disabled' : ''}>
+                  <option value=""${selGpuMode ? '' : ' selected'}${multiActive ? ' disabled' : ''}>单卡运行</option>${gpuModeOptions}
+                </select>
+                <span class="select-chev">${icon('chev')}</span>
+              </div>
+            </div>` : ''}
+          </div>
+          <div class="gpu-list">${gpuChipsHTML}</div>
+          ${gpuHint}
+        </div>`;
+
     const activeName = ms.active_alias || basename(ms.active || '');
     const activeCtx = ms.active_context ? Number(ms.active_context) : null;
     const ctxChanged = !!(selCtx && activeCtx && selCtx !== activeCtx);
+    const activeGpuState = gpuSelection({
+      gpu: ms.active_gpu, gpu_all: ms.active_gpu_all, gpu_mode: ms.active_gpu_mode, gpu_share: ms.active_gpu_share,
+    }, gpus);
+    const gpuChanged = running && !eng.external && gpus.length > 0 && (
+      activeGpuState.gpus.join(',') !== selGpuList.join(',') ||
+      (selGpuList.length > 1 && (activeGpuState.mode !== selGpuMode || activeGpuState.share !== selGpuShare))
+    );
+    const activeGpuLabel = gpuLabel(activeGpuState.gpus, activeGpuState.mode);
+    const selectedGpuLabel = gpuLabel(selGpuList, selGpuMode);
     let dockNote = '';
     if (!mlist.length) {
       dockNote = `<span class="dock-note warn">${icon('alert')}未在 <code>${esc(ms.dir || 'models')}</code> 中发现 .basalt 模型${ms.exists ? '' : '（目录不存在）'}，把模型文件放入该目录后会自动出现 <span class="link" data-action="open-settings">修改模型目录 →</span></span>`;
@@ -560,14 +668,14 @@
       dockNote = `<span class="dock-note">${icon('info')}引擎${eng.state === 'starting' ? '正在启动' : '正在加载模型'}，完成后可切换模型与上下文长度</span>`;
     } else if (running && eng.external) {
       dockNote = `<span class="dock-note">${icon('info')}检测到外部启动的服务正在运行，启动器无法切换其模型</span>`;
-    } else if (running && ms.active && (ms.active !== selName || ctxChanged)) {
-      dockNote = `<span class="dock-note accent">${icon('info')}当前运行 <b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : ''}，点击「重启」切换为所选配置</span>`;
+    } else if (running && ms.active && (ms.active !== selName || ctxChanged || gpuChanged)) {
+      dockNote = `<span class="dock-note accent">${icon('info')}当前运行 <b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : ''}${activeGpuState.gpus.length > 1 ? ` · 显卡 <b>${esc(activeGpuLabel)}</b>` : ''}，点击「重启」切换为所选配置</span>`;
     } else if (running && ms.active) {
-      dockNote = `<span class="dock-note ok">${icon('check')}当前运行：<b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : (selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : '')}</span>`;
+      dockNote = `<span class="dock-note ok">${icon('check')}当前运行：<b>${esc(activeName)}</b>${activeCtx ? ` · 上下文 <b>${fmtCtx(activeCtx)}</b>` : (selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : '')}${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''}</span>`;
     } else if (selModel && (ms.active !== selName || ctxChanged)) {
-      dockNote = `<span class="dock-note">${icon('info')}启动引擎时将加载 <b>${esc(selModel.label)}</b>${selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : ''}</span>`;
+      dockNote = `<span class="dock-note">${icon('info')}启动引擎时将加载 <b>${esc(selModel.label)}</b>${selCtx ? ` · 上下文 <b>${fmtCtx(selCtx)}</b>` : ''}${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''}</span>`;
     } else if (selModel && selCtx) {
-      dockNote = `<span class="dock-note ok">${icon('check')}就绪：<b>${esc(selModel.label)}</b> · 上下文 <b>${fmtCtx(selCtx)}</b>（模型上限 ${maxCtx ? fmtCtx(maxCtx) : '未知'}）</span>`;
+      dockNote = `<span class="dock-note ok">${icon('check')}就绪：<b>${esc(selModel.label)}</b> · 上下文 <b>${fmtCtx(selCtx)}</b>（模型上限 ${maxCtx ? fmtCtx(maxCtx) : '未知'}）${multiActive ? ` · 显卡 <b>${esc(selectedGpuLabel)}</b>` : ''}</span>`;
     }
     const dock = `
       <div class="model-dock${mlist.length ? '' : ' is-empty'}">
@@ -596,6 +704,7 @@
           </div>
         </div>
         ${dockNote ? `<div class="dock-foot">${dockNote}</div>` : ''}
+        ${gpuDock}
       </div>`;
 
     // 底部：仅在配置需要处理时显示（正常时模型与上下文信息已在上方「启动配置」中呈现）
@@ -1388,6 +1497,105 @@
     }, 120);
   }
 
+  function currentGpuConfig() {
+    const gpus = detectedGpus();
+    if (!gpus.length) return null;
+    const name = currentModelName();
+    const ms = S.state && S.state.models;
+    const model = ms && (ms.models || []).find((m) => m.name === name);
+    const sel = gpuSelection(model, gpus);
+    return { gpus: sel.gpus, mode: sel.mode, share: sel.share };
+  }
+
+  function onGpuSelect(name, gpus, mode, share) {
+    if (!name || !S.state) return;
+    const ms = S.state.models;
+    const model = ms && (ms.models || []).find((m) => m.name === name);
+    if (model) {
+      model.gpu = gpus;
+      model.gpu_all = false;
+      model.gpu_mode = mode;
+      model.gpu_share = share;
+    }
+    clearTimeout(S.gpuTimer);
+    S.gpuTimer = setTimeout(async () => {
+      try {
+        const r = await api('/api/model/gpu', { name, gpu: gpus, gpu_mode: mode, gpu_share: share });
+        if (S.state && r.models) {
+          S.state.models = r.models;
+          S.modelsSig = modelsSignature(r.models);
+          renderHero();
+        }
+      } catch (e) {
+        toast('设置显卡协同失败：' + esc(e.message), 'error');
+        refreshState().catch(() => {});
+      }
+    }, 140);
+  }
+
+  function toggleGpu(rawIndex) {
+    const idx = Number(rawIndex);
+    if (!Number.isFinite(idx) || !S.state) return;
+    const name = currentModelName();
+    const cur = currentGpuConfig();
+    if (!cur) return;
+    const next = new Set(cur.gpus);
+    if (next.has(idx)) next.delete(idx); else next.add(idx);
+    if (!next.size) {
+      toast('至少保留一张显卡', 'warn');
+      return;
+    }
+    const list = Array.from(next).sort((a, b) => a - b);
+    let mode = cur.mode || (list.length > 1 ? 'peer' : '');
+    if (list.length <= 1) mode = '';
+    else {
+      if (!GPU_MODE_INFO[mode]) mode = 'peer';
+      if (mode === 'tensor' && list.length !== 2) mode = 'peer';
+    }
+    let share = cur.share;
+    if (list.length <= 1 || mode === 'pool') share = '';
+    else if (share) {
+      const parts = share.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+      if (parts.length !== list.length) share = '';
+    }
+    onGpuSelect(name, list, mode, share);
+    renderHero();
+  }
+
+  function onGpuModeChange(value) {
+    const name = currentModelName();
+    const cur = currentGpuConfig();
+    if (!name || !cur) return;
+    let mode = String(value || '');
+    if (cur.gpus.length <= 1) mode = '';
+    else {
+      if (!GPU_MODE_INFO[mode]) mode = 'peer';
+      if (mode === 'tensor' && cur.gpus.length !== 2) {
+        toast('张量并行仅支持 2 张显卡', 'warn');
+        mode = 'peer';
+      }
+    }
+    const share = mode === 'pool' ? '' : cur.share;
+    onGpuSelect(name, cur.gpus, mode, share);
+    renderHero();
+  }
+
+  function onGpuShareChange(value) {
+    const name = currentModelName();
+    const cur = currentGpuConfig();
+    if (!name || !cur || cur.gpus.length <= 1 || cur.mode === 'pool') return;
+    const raw = String(value || '').trim();
+    if (raw) {
+      const parts = raw.replace(/，/g, ',').split(',').map((x) => x.trim()).filter(Boolean);
+      if (parts.length !== cur.gpus.length) {
+        toast(`占比需要填写 ${cur.gpus.length} 个正数（用逗号分隔，例如 3,1）`, 'warn');
+        renderHero();
+        return;
+      }
+    }
+    onGpuSelect(name, cur.gpus, cur.mode || 'peer', raw);
+  }
+
   function onModelSelect(name) {
     if (!name || !S.state) return;
     if (S.state.models) {
@@ -1446,12 +1654,20 @@
     if (S.busy.engine) return;
     const model = currentModelName();
     const maxContext = currentContextValue();
+    const gpuCfg = currentGpuConfig();
     setBusy('engine', true);
     renderHero();
     try {
       const payload = {};
       if (model) payload.model = model;
       if (maxContext) payload.max_context = maxContext;
+      if (gpuCfg && gpuCfg.gpus.length) {
+        payload.gpu = gpuCfg.gpus;
+        if (gpuCfg.gpus.length > 1) {
+          payload.gpu_mode = gpuCfg.mode || 'peer';
+          if (gpuCfg.mode !== 'pool' && gpuCfg.share) payload.gpu_share = gpuCfg.share;
+        }
+      }
       const r = await api('/api/engine/start', payload);
       if (S.state && r.engine) S.state.engine = r.engine;
       toast(model ? `正在启动引擎：<b>${esc(basename(model))}</b>${maxContext ? ` · 上下文 ${fmtCtx(maxContext)}` : ''}` : '启动指令已发送，正在拉起引擎…', 'info', { duration: 2600 });
@@ -1463,7 +1679,7 @@
         refreshModels(true);
         return;
       }
-      if (e.code === 'BAD_CONTEXT') {
+      if (['BAD_CONTEXT', 'BAD_GPU', 'BAD_GPU_MODE', 'BAD_GPU_SHARE'].includes(e.code)) {
         toast(esc(e.message), 'error', { duration: 6500 });
         refreshModels(true);
         return;
@@ -1497,6 +1713,7 @@
     if (S.busy.engine) return;
     const model = currentModelName();
     const maxContext = currentContextValue();
+    const gpuCfg = currentGpuConfig();
     setBusy('engine', true);
     renderHero();
     toast(model ? `正在重启引擎：<b>${esc(basename(model))}</b>${maxContext ? ` · 上下文 ${fmtCtx(maxContext)}` : ''}` : '正在重启引擎…', 'info', { duration: 2600 });
@@ -1504,6 +1721,13 @@
       const payload = {};
       if (model) payload.model = model;
       if (maxContext) payload.max_context = maxContext;
+      if (gpuCfg && gpuCfg.gpus.length) {
+        payload.gpu = gpuCfg.gpus;
+        if (gpuCfg.gpus.length > 1) {
+          payload.gpu_mode = gpuCfg.mode || 'peer';
+          if (gpuCfg.mode !== 'pool' && gpuCfg.share) payload.gpu_share = gpuCfg.share;
+        }
+      }
       const r = await api('/api/engine/restart', payload);
       if (S.state && r.engine) S.state.engine = r.engine;
     } catch (e) {
@@ -2692,6 +2916,7 @@
     'engine-stop': () => { stopEngine(); },
     'engine-restart': () => { restartEngine(); },
     'refresh-models': () => { refreshModels(false); },
+    'toggle-gpu': (el) => { toggleGpu(el.dataset.gpu); },
     'open-browser': () => { openBrowser(); },
     'copy-api-url': () => { copyApiUrl(); },
     'copy-api-key': () => { copyApiKey(); },
@@ -2758,6 +2983,8 @@
       if (!t) return;
       if (t.id === 'model-select') onModelSelect(t.value);
       else if (t.id === 'ctx-select') onContextSelect(currentModelName(), t.value);
+      else if (t.id === 'gpu-mode-select') onGpuModeChange(t.value);
+      else if (t.id === 'gpu-share-input') onGpuShareChange(t.value);
     });
 
     document.addEventListener('keydown', (e) => {

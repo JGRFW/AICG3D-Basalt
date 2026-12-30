@@ -697,7 +697,7 @@ body.desktop #win-resizers { display: block; }
 .loadbar.is-idle .load-pct b { color: var(--text-3); }
 .loadbar.is-idle .load-msg { color: var(--text-3); }
 
-/* 启动配置栏（模型 + 上下文长度） */
+/* 启动配置栏（模型 + 上下文长度 + 多显卡协同） */
 .model-dock {
   position: relative;
   margin-top: 11px;
@@ -791,6 +791,94 @@ body.desktop #win-resizers { display: block; }
 .dock-note.warn { color: #ffcf9b; }
 .dock-note.accent svg,
 .dock-note.warn svg { color: var(--warn); }
+
+/* 多显卡协同 */
+.dock-gpu {
+  margin-top: 1px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.gpu-head .dock-flabel { overflow: visible; }
+.gpu-head .dock-flabel svg { width: 13px; height: 13px; color: var(--accent); flex: 0 0 auto; }
+.gpu-controls { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.gpu-mode-wrap { width: 176px; flex: 0 0 auto; }
+.gpu-mode-wrap select { height: 31px; font-size: 11.5px; padding: 0 30px 0 10px; }
+.gpu-mode-wrap .select-chev { right: 10px; }
+.gpu-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.gpu-share input[type="text"] {
+  width: 78px;
+  height: 31px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid rgba(79, 230, 255, 0.18);
+  background: rgba(6, 12, 18, 0.72);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.gpu-share input[type="text"]::placeholder { color: var(--text-3); opacity: 0.75; }
+.gpu-share input[type="text"]:focus { border-color: rgba(79, 230, 255, 0.55); box-shadow: 0 0 0 2px rgba(79, 230, 255, 0.1); }
+.gpu-share input[type="text"]:disabled { opacity: 0.5; cursor: not-allowed; }
+.gpu-list { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.gpu-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 33px;
+  max-width: 100%;
+  padding: 4px 8px 4px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.022);
+  color: var(--text-3);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.gpu-chip:hover:not(:disabled) { border-color: rgba(79, 230, 255, 0.3); background: rgba(79, 230, 255, 0.05); color: var(--text-2); }
+.gpu-chip.is-on {
+  border-color: rgba(79, 230, 255, 0.42);
+  background: linear-gradient(180deg, rgba(79, 230, 255, 0.12), rgba(124, 107, 255, 0.07));
+  color: var(--text);
+  box-shadow: inset 0 0 18px rgba(79, 230, 255, 0.055);
+}
+.gpu-chip:disabled { opacity: 0.55; cursor: not-allowed; }
+.gpu-idx { font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.06em; color: #9fefff; white-space: nowrap; }
+.gpu-chip:not(.is-on) .gpu-idx { color: var(--text-3); }
+.gpu-name { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.gpu-vram { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--text-3); white-space: nowrap; }
+.gpu-tick {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: transparent;
+  flex: 0 0 auto;
+}
+.gpu-tick svg { width: 10px; height: 10px; }
+.gpu-chip.is-on .gpu-tick { background: rgba(79, 230, 255, 0.18); border-color: rgba(79, 230, 255, 0.52); color: var(--accent); }
+.gpu-empty { font-size: 11.5px; color: var(--text-3); line-height: 1.5; }
+.gpu-hint { display: flex; align-items: flex-start; gap: 5px; font-size: 11px; line-height: 1.45; color: var(--text-3); }
+.gpu-hint svg { width: 12px; height: 12px; margin-top: 2px; flex: 0 0 auto; opacity: 0.85; }
 
 .select-wrap { position: relative; flex: 1; min-width: 0; display: block; }
 .select-wrap select {
@@ -1941,6 +2029,11 @@ input.switch:checked::after { transform: translateX(18px); background: #04202b; 
   .hero-speeds { width: 100%; margin-left: 0; }
   .hero-speed { flex: 1 1 0; }
   .dock-grid { grid-template-columns: minmax(0, 1fr); }
+  .gpu-head { align-items: flex-start; }
+  .gpu-controls { width: 100%; }
+  .gpu-mode-wrap { flex: 1; width: auto; }
+  .gpu-chip { flex: 1 1 calc(50% - 7px); }
+  .gpu-name { max-width: none; flex: 1; min-width: 0; }
   .ub-row { grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 12px; }
   .ub-icon { width: 34px; height: 34px; border-radius: 10px; }
   .ub-repo { max-width: 100%; }

@@ -170,6 +170,124 @@ def _context_of_entry(entry: dict | None) -> int | None:
     return None
 
 
+GPU_MODES = ("peer", "split", "tensor", "pool")
+
+
+def _parse_gpu_value(value) -> tuple[list[int] | None, bool]:
+    """解析配置里的 gpu 值，返回（显卡编号列表, 是否 all）；无法解析返回 (None, False)。"""
+    if value is None or value == "":
+        return None, False
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if not s:
+            return None, False
+        if s == "all":
+            return [], True
+        parts = [p.strip() for p in s.split(",") if p.strip() != ""]
+    elif isinstance(value, (list, tuple)):
+        parts = list(value)
+    else:
+        parts = [value]
+    out: list[int] = []
+    for p in parts:
+        if isinstance(p, bool):
+            return None, False
+        try:
+            idx = int(str(p).strip())
+        except (TypeError, ValueError):
+            return None, False
+        if idx < 0 or idx > 255 or idx in out:
+            return None, False
+        out.append(idx)
+    return (out or None), False
+
+
+def _coerce_gpus(value) -> list[int]:
+    """把前端/接口传入的显卡列表规范为不重复的整数编号列表。"""
+    if isinstance(value, str):
+        value = [p for p in value.replace("，", ",").split(",") if p.strip()]
+    if not isinstance(value, (list, tuple)) or not value:
+        raise LauncherError("请至少选择一张显卡", "BAD_GPU")
+    out: list[int] = []
+    for v in value:
+        if isinstance(v, bool):
+            raise LauncherError("显卡编号不合法", "BAD_GPU")
+        try:
+            idx = int(str(v).strip())
+        except (TypeError, ValueError) as exc:
+            raise LauncherError("显卡编号不合法", "BAD_GPU") from exc
+        if idx < 0 or idx > 255:
+            raise LauncherError("显卡编号不合法", "BAD_GPU")
+        if idx in out:
+            raise LauncherError("同一张显卡不能重复选择", "BAD_GPU")
+        out.append(idx)
+    return out
+
+
+def _coerce_gpu_mode(mode, n_gpus: int) -> str:
+    m = str(mode or "").strip().lower()
+    if n_gpus <= 1:
+        return ""
+    if not m:
+        m = "peer"
+    if m not in GPU_MODES:
+        raise LauncherError("显卡协同模式不合法", "BAD_GPU_MODE")
+    if m == "tensor" and n_gpus != 2:
+        raise LauncherError("张量并行（tensor）仅支持 2 张显卡", "BAD_GPU_MODE")
+    return m
+
+
+def _coerce_gpu_share(share, n_gpus: int, mode: str) -> str:
+    s = "" if share is None else str(share).strip()
+    if n_gpus <= 1 or mode == "pool":
+        return ""
+    if not s:
+        return ""
+    parts = [p.strip() for p in s.replace("，", ",").split(",")]
+    if len(parts) != n_gpus:
+        raise LauncherError(f"显卡占比需要填写 {n_gpus} 个数字（按显卡顺序，用逗号分隔）", "BAD_GPU_SHARE")
+    vals: list[str] = []
+    for p in parts:
+        try:
+            v = float(p)
+        except ValueError as exc:
+            raise LauncherError("显卡占比必须是正数", "BAD_GPU_SHARE") from exc
+        if not (v > 0) or v == float("inf"):
+            raise LauncherError("显卡占比必须是正数", "BAD_GPU_SHARE")
+        vals.append(f"{v:g}")
+    return ",".join(vals)
+
+
+def _gpu_from_entry(entry) -> tuple[list[int], bool, str, str]:
+    """从配置模型条目提取 gpu / gpu-mode / gpu-share；未配置时返回空。"""
+    if not isinstance(entry, dict) or entry.get("gpu") in (None, ""):
+        return [], False, "", ""
+    indices, is_all = _parse_gpu_value(entry.get("gpu"))
+    if not is_all and indices is None:
+        return [], False, "", ""
+    mode = str(entry.get("gpu-mode") or "").strip().lower()
+    if mode not in GPU_MODES:
+        mode = ""
+    share = str(entry.get("gpu-share") or "").strip()
+    return list(indices or []), is_all, mode, share
+
+
+def _effective_gpu(gpus: list[int], gpu_all: bool, mode: str, share: str) -> dict:
+    """规范化给界面使用的显卡配置（单卡清空模式，多卡默认 peer）。"""
+    glist = list(gpus) if gpus else ([0] if not gpu_all else [])
+    m = mode if mode in GPU_MODES else ""
+    if not gpu_all and len(glist) <= 1:
+        m, share = "", ""
+    elif len(glist) >= 2 or gpu_all:
+        if not m:
+            m = "peer"
+        if m == "tensor" and not gpu_all and len(glist) != 2:
+            m = "peer"
+        if m == "pool":
+            share = ""
+    return {"gpu": glist, "gpu_all": bool(gpu_all), "gpu_mode": m, "gpu_share": share}
+
+
 class KernelManager:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -273,8 +391,10 @@ class KernelManager:
                 mp = mp.resolve()
             except Exception:
                 pass
+            glist, gall, gmode, gshare = _gpu_from_entry(m)
             models.append({"alias": alias, "model": model, "path": str(mp), "exists": mp.exists(),
-                           "ctx": m.get("max-context") or m.get("context") or ""})
+                           "ctx": m.get("max-context") or m.get("context") or "",
+                           "gpu": glist, "gpu_all": gall, "gpu_mode": gmode, "gpu_share": gshare})
         base["models"] = models
         return base
 
@@ -821,6 +941,7 @@ class KernelManager:
         state_data = read_json(MODEL_STATE_FILE, {}) or {}
         stored = str(state_data.get("selected") or "")
         stored_ctx = state_data.get("contexts") if isinstance(state_data.get("contexts"), dict) else {}
+        stored_gpu = state_data.get("gpu_configs") if isinstance(state_data.get("gpu_configs"), dict) else {}
         names = [m["name"] for m in items]
         selected = stored if stored in names else ""
         if not selected:
@@ -856,15 +977,38 @@ class KernelManager:
             m["max_context"] = mx
             m["context"] = eff
             m["context_source"] = src
+            # 显卡协同：用户保存的选择 → 配置条目 → 默认单卡 GPU 0
+            gpu_eff = None
+            saved_g = stored_gpu.get(m["name"])
+            if isinstance(saved_g, dict):
+                try:
+                    glist = _coerce_gpus(saved_g.get("gpu") or [])
+                    gmode = _coerce_gpu_mode(saved_g.get("gpu_mode"), len(glist))
+                    gshare = _coerce_gpu_share(saved_g.get("gpu_share"), len(glist), gmode)
+                    gpu_eff = _effective_gpu(glist, False, gmode, gshare)
+                except LauncherError:
+                    gpu_eff = None
+            if gpu_eff is None and isinstance(cfg_entry, dict) and (cfg_entry.get("gpu") is not None or cfg_entry.get("gpu_all")):
+                gpu_eff = _effective_gpu(list(cfg_entry.get("gpu") or []), bool(cfg_entry.get("gpu_all")),
+                                         str(cfg_entry.get("gpu_mode") or ""), str(cfg_entry.get("gpu_share") or ""))
+            if gpu_eff is None:
+                gpu_eff = _effective_gpu([0], False, "", "")
+            m.update(gpu_eff)
 
         selected_item = next((m for m in items if m["name"] == selected), None)
         active_name = next((m["name"] for m in items if m["active"]), "")
+        active_g = _effective_gpu(list(first.get("gpu") or []) if first else [],
+                                  bool(first.get("gpu_all")) if first else False,
+                                  str(first.get("gpu_mode") or "") if first else "",
+                                  str(first.get("gpu_share") or "") if first else "")
         return {
             "dir": str(mdir), "exists": mdir.is_dir(), "count": len(items), "models": items,
             "selected": selected, "active": active_name, "active_alias": (first or {}).get("alias", ""),
             "selected_context": selected_item["context"] if selected_item else None,
             "selected_max_context": selected_item["max_context"] if selected_item else None,
             "active_context": _context_of_entry(first) if first else None,
+            "active_gpu": active_g["gpu"], "active_gpu_all": active_g["gpu_all"],
+            "active_gpu_mode": active_g["gpu_mode"], "active_gpu_share": active_g["gpu_share"],
             "configured_ok": bool(first and first.get("exists")),
             "error": error,
         }
@@ -901,7 +1045,24 @@ class KernelManager:
         write_json(MODEL_STATE_FILE, data)
         return self.scan_models()
 
-    def write_config_for_model(self, name: str, max_context=None) -> dict:
+    def select_gpu(self, name: str, gpus, gpu_mode="", gpu_share="") -> dict:
+        """记住某个模型的显卡协同配置（不改配置文件，启动/重启时写入）。"""
+        target = self._resolve_model(name)
+        glist = _coerce_gpus(gpus)
+        mode = _coerce_gpu_mode(gpu_mode, len(glist))
+        share = _coerce_gpu_share(gpu_share, len(glist), mode)
+        rel = target.relative_to(self.settings.models_dir.resolve()).as_posix()
+        data = read_json(MODEL_STATE_FILE, {}) or {}
+        if not isinstance(data, dict):
+            data = {}
+        configs = data.get("gpu_configs") if isinstance(data.get("gpu_configs"), dict) else {}
+        configs[rel] = {"gpu": glist, "gpu_mode": mode, "gpu_share": share}
+        data["gpu_configs"] = configs
+        data["updated_at"] = time.time()
+        write_json(MODEL_STATE_FILE, data)
+        return self.scan_models()
+
+    def write_config_for_model(self, name: str, max_context=None, gpu=None, gpu_mode=None, gpu_share=None) -> dict:
         """把所选模型写入 basalt_config.json 的 models 首位（启动时预加载该模型）。
 
         保留配置文件中其它内容（server、engine 以及手动添加的调优项）；同一模型的既有条目
@@ -914,6 +1075,11 @@ class KernelManager:
             mx = self.model_max_context(target)
             if mx and ctx > mx:
                 raise LauncherError(f"上下文长度 {ctx} 超过模型「{target.stem}」的上限 {mx}", "BAD_CONTEXT")
+        glist = gmode = gshare = None
+        if gpu is not None:
+            glist = _coerce_gpus(gpu)
+            gmode = _coerce_gpu_mode(gpu_mode, len(glist))
+            gshare = _coerce_gpu_share(gpu_share, len(glist), gmode)
         path = self.settings.config_path
         existed = path.exists()
         cfg: dict = {}
@@ -964,10 +1130,23 @@ class KernelManager:
         if ctx is not None:
             entry["max-context"] = int(ctx)
             entry.pop("context", None)
+        if glist is not None:
+            entry["gpu"] = ",".join(str(i) for i in glist)
+            if gmode:
+                entry["gpu-mode"] = gmode
+                if gshare:
+                    entry["gpu-share"] = gshare
+                else:
+                    entry.pop("gpu-share", None)
+            else:
+                entry.pop("gpu-mode", None)
+                entry.pop("gpu-share", None)
         cfg["models"] = [entry] + others
         write_json(path, cfg)
         return {"path": str(path), "name": name, "model": rel, "count": len(cfg["models"]),
-                "created": not existed, "max_context": entry.get("max-context")}
+                "created": not existed, "max_context": entry.get("max-context"),
+                "gpu": entry.get("gpu", ""), "gpu_mode": entry.get("gpu-mode", ""),
+                "gpu_share": entry.get("gpu-share", "")}
 
     def init_config(self, overwrite: bool = False) -> dict:
         path = self.settings.config_path
