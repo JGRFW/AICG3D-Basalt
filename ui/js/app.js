@@ -2909,6 +2909,8 @@
     'open-settings': () => openDrawer(),
     'close-settings': () => closeDrawer(),
     'check-all': async () => { await Promise.all([checkKernel(false), checkUi(false)]); },
+    'check-kernel': () => { checkKernel(false); },
+    'check-ui': () => { checkUi(false); },
     'update-kernel': () => startKernelUpdateFlow(),
     'update-ui': () => startUiUpdateFlow(),
     'rollback-kernel': () => rollbackKernelFlow(),
